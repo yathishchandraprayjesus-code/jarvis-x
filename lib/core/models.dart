@@ -2,6 +2,25 @@ import 'dart:convert';
 
 enum VoicePhase { idle, listening, thinking, speaking, error }
 
+enum MessagingPolicy { askUntrusted, autoSendAuthorized, alwaysAsk }
+
+extension MessagingPolicyWire on MessagingPolicy {
+  String get wire => name;
+
+  String get label => switch (this) {
+        MessagingPolicy.askUntrusted => 'Auto for trusted contacts',
+        MessagingPolicy.autoSendAuthorized => 'Auto-send after header check',
+        MessagingPolicy.alwaysAsk => 'Always confirm before sending',
+      };
+
+  static MessagingPolicy fromWire(String? raw) {
+    for (final p in MessagingPolicy.values) {
+      if (p.name == raw) return p;
+    }
+    return MessagingPolicy.askUntrusted;
+  }
+}
+
 enum TaskStatus {
   queued,
   planning,
@@ -23,6 +42,11 @@ extension TaskStatusWire on TaskStatus {
       this == TaskStatus.completed ||
       this == TaskStatus.failed ||
       this == TaskStatus.cancelled;
+
+  bool get isWorking =>
+      this == TaskStatus.planning ||
+      this == TaskStatus.running ||
+      this == TaskStatus.verifying;
 
   bool get isActive =>
       this == TaskStatus.queued ||
@@ -205,6 +229,7 @@ class ChatMessage {
     required this.createdAt,
     this.statusBadge,
     this.approval,
+    this.approvalDecision,
     this.verifyExportSinceMs,
   });
 
@@ -214,7 +239,24 @@ class ChatMessage {
   final String createdAt;
   final String? statusBadge;
   final ApprovalRequest? approval;
+  final String? approvalDecision; // null | 'approved' | 'cancelled'
   final int? verifyExportSinceMs;
+
+  ChatMessage copyWith({
+    String? statusBadge,
+    String? approvalDecision,
+  }) {
+    return ChatMessage(
+      id: id,
+      role: role,
+      content: content,
+      createdAt: createdAt,
+      statusBadge: statusBadge ?? this.statusBadge,
+      approval: approval,
+      approvalDecision: approvalDecision ?? this.approvalDecision,
+      verifyExportSinceMs: verifyExportSinceMs,
+    );
+  }
 }
 
 class PermissionItem {
@@ -224,6 +266,9 @@ class PermissionItem {
     required this.description,
     required this.state,
     required this.dismissed,
+    this.bucket = '',
+    this.settingsHint = '',
+    this.canAutoPrompt = true,
   });
 
   final String key;
@@ -231,6 +276,9 @@ class PermissionItem {
   final String description;
   final String state;
   final bool dismissed;
+  final String bucket; // 'granted' | 'missing' | 'restricted'
+  final String settingsHint;
+  final bool canAutoPrompt;
 
   bool get isReady =>
       state == 'GRANTED' || state == 'ENABLED_BOUND' || state == 'ACTIVE';
@@ -241,6 +289,15 @@ class PermissionItem {
 
   bool get isPermanentlyDenied => state == 'PERMANENTLY_DENIED';
 
+  String get effectiveBucket {
+    if (bucket.isNotEmpty) return bucket;
+    if (isReady) return 'granted';
+    if (isPartial || isRebindNeeded || isPermanentlyDenied || state == 'OPTIMIZED') {
+      return 'restricted';
+    }
+    return 'missing';
+  }
+
   String get displayStatus {
     return switch (state) {
       'GRANTED' => 'Allowed',
@@ -250,7 +307,7 @@ class PermissionItem {
       'ACTIVE' => 'Sharing',
       'SESSION_CONSENT_REQUIRED' => 'Tap to share',
       'PERMANENTLY_DENIED' => 'Open Settings',
-      'OPTIMIZED' => 'Optimized',
+      'OPTIMIZED' => 'Restricted',
       'DISABLED' => 'Off',
       _ => 'Needs setup',
     };
@@ -263,6 +320,9 @@ class PermissionItem {
       description: map['description']?.toString() ?? '',
       state: map['state']?.toString() ?? 'DENIED_CAN_ASK',
       dismissed: map['dismissed'] == true,
+      bucket: map['bucket']?.toString() ?? '',
+      settingsHint: map['settings_hint']?.toString() ?? '',
+      canAutoPrompt: map['can_auto_prompt'] != false,
     );
   }
 }
@@ -359,6 +419,7 @@ class ScreenVisionStatus {
     this.paused = false,
     this.width = 0,
     this.height = 0,
+    this.hasCachedFrame = false,
     this.detail = 'Off',
   });
 
@@ -366,6 +427,7 @@ class ScreenVisionStatus {
   final bool paused;
   final int width;
   final int height;
+  final bool hasCachedFrame;
   final String detail;
 
   factory ScreenVisionStatus.fromMap(Map<Object?, Object?> map) {
@@ -374,6 +436,7 @@ class ScreenVisionStatus {
       paused: map['paused'] == true,
       width: (map['width'] as num?)?.toInt() ?? 0,
       height: (map['height'] as num?)?.toInt() ?? 0,
+      hasCachedFrame: map['has_cached_frame'] == true,
       detail: map['detail']?.toString() ?? 'Off',
     );
   }

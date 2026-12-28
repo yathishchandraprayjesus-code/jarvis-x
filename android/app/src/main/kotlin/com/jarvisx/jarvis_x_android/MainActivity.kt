@@ -171,9 +171,14 @@ class MainActivity : FlutterActivity() {
                 JarvisAccessibilityService.navigateGlobal(call.argument<String>("action").orEmpty())
             }
 
-            // --- Apps, Contacts, WhatsApp, External Creative Tools ---
+            // --- Apps, Muse, Contacts, WhatsApp, External Creative Tools ---
             "discoverInstalledApps" -> runAsync(result) { apps.discoverInstalledApps() }
+            "detectMuse" -> runAsync(result) { apps.detectMuse() }
+            "launchMuseWorkflow" -> runAsync(result) { apps.launchMuseWorkflow(call.argument<String>("prompt")) }
             "openApp" -> runAsync(result) { apps.openApp(call.argument<String>("name").orEmpty()) }
+            "searchWeb" -> runAsync(result) { apps.searchWeb(call.argument<String>("query").orEmpty()) }
+            "playMedia" -> runAsync(result) { apps.playMediaSearch(call.argument<String>("query").orEmpty()) }
+            "getLatestProduct" -> runAsync(result) { apps.getLatestProduct() }
             "resolveContacts" -> runAsync(result) { apps.resolveContacts(call.argument<String>("query").orEmpty()) }
             "executeWhatsAppMessage" -> runAsync(result) {
                 apps.executeWhatsAppWorkflow(
@@ -322,9 +327,14 @@ class MainActivity : FlutterActivity() {
             result.success(permissions.snapshot(this))
             return
         }
-        // Never re-trigger OS dialog if permanently denied — guide to Settings cleanly.
+        // Never re-trigger OS dialog if already granted or permanently denied.
         val existing = permissions.snapshot(this).firstOrNull { it["key"] == key }
-        if (existing?.get("state") == PermissionStateMachine.STATE_PERMANENTLY_DENIED) {
+        val existingState = existing?.get("state")?.toString().orEmpty()
+        if (existingState == PermissionStateMachine.STATE_GRANTED) {
+            result.success(permissions.snapshot(this))
+            return
+        }
+        if (existingState == PermissionStateMachine.STATE_PERMANENTLY_DENIED) {
             permissions.openSettingsFor(key, this)
             result.success(permissions.snapshot(this))
             return
@@ -332,7 +342,7 @@ class MainActivity : FlutterActivity() {
         pendingPermissionResult?.success(permissions.snapshot(this))
         pendingPermissionResult = result
         pendingPermissionKey = key
-        permissions.markRequested(perms)
+        permissions.markRequested(key, perms, existingState)
         ActivityCompat.requestPermissions(this, perms, REQ_RUNTIME_PERM)
     }
 

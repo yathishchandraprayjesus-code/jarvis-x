@@ -4,9 +4,10 @@ import '../core/models.dart';
 import '../core/orchestrator.dart';
 import 'jarvis_theme.dart';
 
-/// Compact single-sheet Settings & Permissions dashboard.
+/// Compact single-sheet Settings, Authorization Policy & Permissions dashboard.
 ///
-/// Never displays raw stored API keys — only Connected / Not configured status.
+/// Shows Granted / Missing / Restricted counts clearly and never displays raw
+/// stored API key characters.
 class SettingsSheet extends StatefulWidget {
   const SettingsSheet({super.key, required this.orchestrator});
 
@@ -79,12 +80,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
       'business_storefront_url',
       _storefrontController.text.trim(),
     );
-    await widget.orchestrator.bridge.putSetting(
-      'trusted_whatsapp_contacts',
-      _trustedController.text.trim(),
-    );
+    await widget.orchestrator.setTrustedContacts(_trustedController.text.trim());
     if (mounted) {
-      setState(() => _statusMsg = 'Saved workflow preferences.');
+      setState(() => _statusMsg = 'Saved workflow & trusted contact preferences.');
     }
   }
 
@@ -105,7 +103,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
             ),
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.84,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.85,
               ),
               child: ListView(
                 shrinkWrap: true,
@@ -123,15 +121,16 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   ),
                   Row(
                     children: [
-                      const Text(
-                        'Settings & Permissions',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600,
-                          color: JarvisTheme.textPrimary,
+                      const Expanded(
+                        child: Text(
+                          'Settings & Permissions',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                            color: JarvisTheme.textPrimary,
+                          ),
                         ),
                       ),
-                      const Spacer(),
                       IconButton(
                         onPressed: () => o.refreshStatus(),
                         icon: const Icon(Icons.refresh_rounded, size: 20),
@@ -153,7 +152,123 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Permissions Overview'),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      _BucketPill(
+                        label: '${o.grantedPermissionCount} Granted',
+                        color: JarvisTheme.accent,
+                      ),
+                      const SizedBox(width: 8),
+                      _BucketPill(
+                        label: '${o.missingPermissionCount} Missing',
+                        color: JarvisTheme.textSecondary,
+                      ),
+                      const SizedBox(width: 8),
+                      _BucketPill(
+                        label: '${o.restrictedPermissionCount} Restricted',
+                        color: JarvisTheme.warning,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ...o.permissions.map((perm) => Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _PermissionTile(
+                          item: perm,
+                          onAction: () {
+                            if (perm.key == 'screen_vision') {
+                              o.toggleScreenVision();
+                            } else if (perm.isPermanentlyDenied || perm.isRebindNeeded || perm.state == 'OPTIMIZED') {
+                              o.openPermissionSettings(perm.key);
+                            } else {
+                              o.requestPermission(perm.key);
+                            }
+                          },
+                        ),
+                      )),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Authorization Policy'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Auto-run routine commands',
+                                style: TextStyle(fontSize: 14, color: JarvisTheme.textPrimary),
+                              ),
+                            ),
+                            Switch(
+                              value: o.policy.autoExecuteRoutine,
+                              onChanged: o.setAutoExecuteRoutine,
+                            ),
+                          ],
+                        ),
+                        const Text(
+                          'Opens apps, searches, plays media, navigates, and inspects authorized screens without asking twice.',
+                          style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'WhatsApp sending policy',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: JarvisTheme.textPrimary),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final mp in MessagingPolicy.values)
+                              ChoiceChip(
+                                label: Text(mp.label, style: const TextStyle(fontSize: 11)),
+                                selected: o.policy.messagingPolicy == mp,
+                                onSelected: (_) => o.setMessagingPolicy(mp),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Workflows & Trusted Contacts'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextField(
+                          controller: _storefrontController,
+                          keyboardType: TextInputType.url,
+                          decoration: const InputDecoration(
+                            hintText: 'https://your-store.example (real product photos)',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _trustedController,
+                          decoration: const InputDecoration(
+                            hintText: 'Trusted WhatsApp contacts (English or తెలుగు)',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        FilledButton.tonal(
+                          onPressed: _saveWorkflowPrefs,
+                          child: const Text('Save Workflow Settings'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
                   _sectionLabel('Voice & Language'),
                   const SizedBox(height: 8),
                   Container(
@@ -183,7 +298,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                         Text(
                           teluguReady
                               ? 'Telugu voice playback: Ready'
-                              : 'Telugu voice playback: ${o.voice.ttsTeluguStatus.replaceAll('_', ' ').toLowerCase()} (install Telugu voice in Google Speech Services if needed).',
+                              : 'Telugu voice playback: ${o.voice.ttsTeluguStatus.replaceAll('_', ' ').toLowerCase()}',
                           style: TextStyle(
                             fontSize: 12,
                             color: teluguReady ? JarvisTheme.accent : JarvisTheme.warning,
@@ -207,8 +322,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  _sectionLabel('AI Connection (Optional BYO Key)'),
+                  const SizedBox(height: 16),
+                  _sectionLabel('AI Connection (Gemini — Preserved)'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
@@ -228,7 +343,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                               child: Text(
                                 o.aiConfig.hasGeminiKey
                                     ? 'Gemini connected (key hidden in Keystore)'
-                                    : 'Not configured — offline direct tools only',
+                                    : 'Not configured — offline direct tools active',
                                 style: const TextStyle(fontSize: 13, color: JarvisTheme.textPrimary),
                               ),
                             ),
@@ -243,22 +358,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           decoration: const InputDecoration(
                             hintText: 'Paste Gemini API key to update',
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            for (final model in const [
-                              'gemini-3.5-flash-lite',
-                              'gemini-3.1-flash-lite',
-                              'gemini-3-flash-preview',
-                            ])
-                              ChoiceChip(
-                                label: Text(model, style: const TextStyle(fontSize: 11)),
-                                selected: o.aiConfig.model == model,
-                                onSelected: (_) => o.setGeminiModel(model),
-                              ),
-                          ],
                         ),
                         const SizedBox(height: 10),
                         Row(
@@ -276,55 +375,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
                               ),
                             ],
                           ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  _sectionLabel('Permissions (Live Android 14 Status)'),
-                  const SizedBox(height: 8),
-                  ...o.permissions.map((perm) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: _PermissionTile(
-                          item: perm,
-                          onAction: () {
-                            if (perm.key == 'screen_vision') {
-                              o.toggleScreenVision();
-                            } else if (perm.isPermanentlyDenied || perm.isRebindNeeded) {
-                              o.openPermissionSettings(perm.key);
-                            } else {
-                              o.requestPermission(perm.key);
-                            }
-                          },
-                        ),
-                      )),
-                  const SizedBox(height: 14),
-                  _sectionLabel('Workflows'),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        TextField(
-                          controller: _storefrontController,
-                          keyboardType: TextInputType.url,
-                          decoration: const InputDecoration(
-                            hintText: 'https://your-store.example (for real product photos)',
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: _trustedController,
-                          decoration: const InputDecoration(
-                            hintText: 'Trusted WhatsApp contacts (comma-separated)',
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        FilledButton.tonal(
-                          onPressed: _saveWorkflowPrefs,
-                          child: const Text('Save Workflow Settings'),
                         ),
                       ],
                     ),
@@ -355,6 +405,28 @@ class _SettingsSheetState extends State<SettingsSheet> {
       );
 }
 
+class _BucketPill extends StatelessWidget {
+  const _BucketPill({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}
+
 class _PermissionTile extends StatelessWidget {
   const _PermissionTile({required this.item, required this.onAction});
 
@@ -363,11 +435,12 @@ class _PermissionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = item.isReady
-        ? JarvisTheme.accent
-        : (item.isPartial || item.isRebindNeeded || item.state == 'OPTIMIZED'
-            ? JarvisTheme.warning
-            : JarvisTheme.textSecondary);
+    final bucket = item.effectiveBucket;
+    final color = switch (bucket) {
+      'granted' => JarvisTheme.accent,
+      'restricted' => JarvisTheme.warning,
+      _ => JarvisTheme.textSecondary,
+    };
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -380,7 +453,9 @@ class _PermissionTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(
-            item.isReady ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+            bucket == 'granted'
+                ? Icons.check_circle_rounded
+                : (bucket == 'restricted' ? Icons.info_outline_rounded : Icons.radio_button_unchecked_rounded),
             size: 18,
             color: color,
           ),
@@ -402,6 +477,13 @@ class _PermissionTile extends StatelessWidget {
                   item.description,
                   style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
                 ),
+                if (bucket != 'granted' && item.settingsHint.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    item.settingsHint,
+                    style: TextStyle(color: color, fontSize: 11),
+                  ),
+                ],
               ],
             ),
           ),

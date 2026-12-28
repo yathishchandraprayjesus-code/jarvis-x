@@ -34,7 +34,12 @@ abstract class JarvisBridge {
   Future<Map<String, dynamic>> navigateGlobal(String action);
 
   Future<Map<String, bool>> discoverInstalledApps();
+  Future<Map<String, dynamic>> detectMuse();
+  Future<Map<String, dynamic>> launchMuseWorkflow({String? prompt});
   Future<Map<String, dynamic>> openApp(String name);
+  Future<Map<String, dynamic>> searchWeb(String query);
+  Future<Map<String, dynamic>> playMedia(String query);
+  Future<Map<String, dynamic>> getLatestProduct();
   Future<Map<String, dynamic>> resolveContacts(String query);
   Future<Map<String, dynamic>> executeWhatsAppMessage({
     required String contactName,
@@ -230,7 +235,25 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   }
 
   @override
+  Future<Map<String, dynamic>> detectMuse() => _invokeMap('detectMuse');
+
+  @override
+  Future<Map<String, dynamic>> launchMuseWorkflow({String? prompt}) =>
+      _invokeMap('launchMuseWorkflow', {'prompt': ?prompt});
+
+  @override
   Future<Map<String, dynamic>> openApp(String name) => _invokeMap('openApp', {'name': name});
+
+  @override
+  Future<Map<String, dynamic>> searchWeb(String query) =>
+      _invokeMap('searchWeb', {'query': query});
+
+  @override
+  Future<Map<String, dynamic>> playMedia(String query) =>
+      _invokeMap('playMedia', {'query': query});
+
+  @override
+  Future<Map<String, dynamic>> getLatestProduct() => _invokeMap('getLatestProduct');
 
   @override
   Future<Map<String, dynamic>> resolveContacts(String query) =>

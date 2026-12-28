@@ -72,7 +72,7 @@ void main() {
     });
 
     test('Trusted contact executes without approval card', () async {
-      bridge.settings['trusted_whatsapp_contacts'] = 'రాము, Mom';
+      await orchestrator.setTrustedContacts('రాము, Mom');
       final result = await orchestrator.tools.dispatch('send_whatsapp_message', {
         'contact_name': 'రాము',
         'message': 'Reached home',
@@ -247,6 +247,96 @@ void main() {
       expect(rebind.displayStatus, 'Re-toggle');
       expect(deniedPerm.isPermanentlyDenied, isTrue);
       expect(deniedPerm.displayStatus, 'Open Settings');
+    });
+  });
+
+  group('Muse, Screen Vision, Authorization & stuck-task fixes', () {
+    test('Muse opens native app when installed or falls back honestly to muse.ai', () async {
+      await orchestrator.submitUserMessage('Open Muse');
+      expect(bridge.calls.any((c) => c.startsWith('muse:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Opened muse.ai');
+
+      bridge.museInstalled = true;
+      await orchestrator.submitUserMessage('మ్యూజ్ తెరువు');
+      expect(orchestrator.messages.last.statusBadge, 'Opened Muse app');
+    });
+
+    test('Active Screen Vision attaches live frame automatically for non-trivial queries', () async {
+      bridge.aiConfig = const AiConfigStatus(hasGeminiKey: true);
+      bridge.visionStatus = const ScreenVisionStatus(active: true, width: 720, height: 1600, detail: 'Active');
+      await orchestrator.refreshStatus();
+
+      await orchestrator.submitUserMessage('What is this?');
+      expect(bridge.lastAttachScreenFrame, isTrue);
+
+      await orchestrator.submitUserMessage('hi');
+      expect(bridge.lastAttachScreenFrame, isFalse);
+    });
+
+    test('Export verification automatically closes waiting Canva task (no stuck task)', () async {
+      await orchestrator.submitUserMessage('Open Canva for a poster');
+      final waiting = orchestrator.scheduler.activeTasks;
+      expect(waiting.length, 1);
+      final startedMs = waiting.first.workflowStartedAtMs!;
+
+      bridge.lastExportCount = 1;
+      await orchestrator.verifyExportNow(startedMs);
+
+      expect(orchestrator.scheduler.activeTasks, isEmpty);
+      expect(orchestrator.scheduler.tasks.first.status, TaskStatus.completed);
+    });
+
+    test('AuthorizationPolicy matches partial Telugu/English trusted contacts and locks resolved approval cards', () async {
+      await orchestrator.setTrustedContacts('Ramu, రాము');
+      expect(orchestrator.policy.isTrustedContact('Ramu Anna'), isTrue);
+      expect(orchestrator.policy.shouldAutoSendWhatsApp('రాము అన్న'), isTrue);
+
+      await orchestrator.setMessagingPolicy(MessagingPolicy.alwaysAsk);
+      final res = await orchestrator.tools.dispatch('send_whatsapp_message', {
+        'contact_name': 'రాము',
+        'message': 'హలో',
+      });
+      expect(res.approval, isNotNull);
+      expect(orchestrator.scheduler.activeTasks.any((t) => t.id == res.approval!.taskId), isTrue);
+
+      // Resolving twice must NOT send twice.
+      await orchestrator.resolveApproval(res.approval!, approved: true);
+      final countAfterFirst = bridge.calls.where((c) => c.startsWith('whatsapp:')).length;
+      await orchestrator.resolveApproval(res.approval!, approved: true);
+      final countAfterSecond = bridge.calls.where((c) => c.startsWith('whatsapp:')).length;
+      expect(countAfterFirst, 1);
+      expect(countAfterSecond, 1);
+    });
+
+    test('Mic button skips repeated OS prompt when permission state has not changed', () async {
+      bridge.voiceStatus = const VoiceStatus(micGranted: false);
+      bridge.permissionsSnapshot = const [
+        PermissionItem(
+          key: 'microphone',
+          title: 'Microphone',
+          description: '',
+          state: 'DENIED_CAN_ASK',
+          dismissed: false,
+          settingsHint: 'App Info -> Permissions -> Microphone',
+          canAutoPrompt: false,
+        ),
+      ];
+      await orchestrator.refreshStatus();
+
+      await orchestrator.handleMicButtonTap();
+      expect(bridge.calls.contains('requestPermission:microphone'), isFalse);
+      expect(orchestrator.messages.last.statusBadge, 'Mic needed');
+    });
+
+    test('Direct English/Telugu navigation, search, and media commands execute without confirmation', () async {
+      await orchestrator.submitUserMessage('search weather Hyderabad');
+      expect(bridge.calls.contains('search:weather Hyderabad'), isTrue);
+
+      await orchestrator.submitUserMessage('play calm piano');
+      expect(bridge.calls.contains('play:calm piano'), isTrue);
+
+      await orchestrator.submitUserMessage('కిందకు స్క్రోల్ చెయ్యి');
+      expect(orchestrator.messages.last.statusBadge, 'Scrolled');
     });
   });
 }

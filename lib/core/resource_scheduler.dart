@@ -119,6 +119,54 @@ class ResourceScheduler extends ChangeNotifier {
     return task;
   }
 
+  Future<AssistantTask> registerWaitingTask({
+    required String id,
+    required String title,
+    required String assignedAgent,
+    required String summary,
+    required String stepLabel,
+    bool requiresApproval = false,
+    String policyCategory = 'CATEGORY_C_SENSITIVE_WRITE',
+  }) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    final task = AssistantTask(
+      id: id,
+      title: title,
+      status: TaskStatus.waiting,
+      assignedAgent: assignedAgent,
+      summary: summary,
+      progress: 0.4,
+      stepLabel: stepLabel,
+      requiresApproval: requiresApproval,
+      policyCategory: policyCategory,
+      createdAt: now,
+      updatedAt: now,
+    );
+    await _commit(task);
+    return task;
+  }
+
+  /// Marks any waiting external workflow task started at/before the verified export timestamp completed.
+  Future<int> completeExternalWorkflows(int sinceEpochMs, String verifiedNote) async {
+    var updated = 0;
+    final snapshot = _tasks.values.toList();
+    for (final t in snapshot) {
+      if (t.status == TaskStatus.waiting &&
+          t.externalWorkflowTool != null &&
+          (t.workflowStartedAtMs == null || t.workflowStartedAtMs! <= sinceEpochMs + 1000)) {
+        await _commit(t.copyWith(
+          status: TaskStatus.completed,
+          progress: 1.0,
+          stepLabel: 'Export verified',
+          verificationNote: verifiedNote,
+          updatedAt: DateTime.now().toUtc().toIso8601String(),
+        ));
+        updated++;
+      }
+    }
+    return updated;
+  }
+
   Future<AssistantTask> submit({
     required String title,
     required String assignedAgent,
@@ -165,7 +213,8 @@ class ResourceScheduler extends ChangeNotifier {
   ) async {
     void update(double progress, String step, {TaskStatus? status}) {
       final cur = _tasks[id];
-      if (cur == null || cur.status.isTerminal) return;
+      if (cur == null || cur.status.isTerminal || token.isCancelled) return;
+      if (token.isPaused && status != TaskStatus.paused) return;
       final next = cur.copyWith(
         progress: progress.clamp(0.0, 1.0),
         stepLabel: step,

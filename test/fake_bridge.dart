@@ -157,12 +157,34 @@ class FakeJarvisBridge implements JarvisBridge {
   Future<Map<String, dynamic>> navigateGlobal(String action) async =>
       {'ok': true, 'action': action};
 
+  bool museInstalled = false;
+  bool? lastAttachScreenFrame;
+
   @override
   Future<Map<String, bool>> discoverInstalledApps() async => {
         'canva': canvaInstalled,
         'capcut': capCutInstalled,
         'whatsapp': true,
+        'muse_app': museInstalled,
       };
+
+  @override
+  Future<Map<String, dynamic>> detectMuse() async => {
+        'ok': true,
+        'native_app_installed': museInstalled,
+        'whatsapp_channel_available': true,
+        'web_url': 'https://muse.ai',
+      };
+
+  @override
+  Future<Map<String, dynamic>> launchMuseWorkflow({String? prompt}) async {
+    calls.add('muse:${prompt ?? ''}');
+    return {
+      'ok': true,
+      'status': museInstalled ? 'OPENED_MUSE_APP' : 'OPENED_MUSE_WEB',
+      'reason': museInstalled ? 'Opened Muse app.' : 'Opened muse.ai in browser.',
+    };
+  }
 
   @override
   Future<Map<String, dynamic>> openApp(String name) async {
@@ -170,9 +192,28 @@ class FakeJarvisBridge implements JarvisBridge {
     return {
       'ok': true,
       'status': 'LAUNCHED_AWAITING_ACTION',
-      'reason': 'Opened $name. Opening an app is not task completion yet.',
+      'reason': 'Opened $name.',
     };
   }
+
+  @override
+  Future<Map<String, dynamic>> searchWeb(String query) async {
+    calls.add('search:$query');
+    return {'ok': true, 'status': 'SEARCH_OPENED', 'reason': 'Opened search for "$query".'};
+  }
+
+  @override
+  Future<Map<String, dynamic>> playMedia(String query) async {
+    calls.add('play:$query');
+    return {'ok': true, 'status': 'MEDIA_SEARCH_OPENED', 'reason': 'Opened YouTube search for "$query".'};
+  }
+
+  @override
+  Future<Map<String, dynamic>> getLatestProduct() async => {
+        'ok': true,
+        'title': 'Cotton Kurta',
+        'local_image_filename': 'product_123.jpg',
+      };
 
   @override
   Future<Map<String, dynamic>> resolveContacts(String query) async {
@@ -295,6 +336,7 @@ class FakeJarvisBridge implements JarvisBridge {
     required String toolsJson,
     required bool attachScreenFrame,
   }) async {
+    lastAttachScreenFrame = attachScreenFrame;
     final handler = aiHandler;
     if (handler != null) return handler(model, contentsJson);
     return {

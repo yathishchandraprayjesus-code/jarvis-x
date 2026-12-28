@@ -110,6 +110,31 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
+                  if (o.messages.length == 1 && o.messages.first.id == 'welcome' && !o.isBusy)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final prompt in const [
+                              'Check status',
+                              'Open Canva',
+                              'Open Muse',
+                              'Scroll down',
+                            ])
+                              ActionChip(
+                                label: Text(prompt, style: const TextStyle(fontSize: 12)),
+                                backgroundColor: JarvisTheme.surface,
+                                side: const BorderSide(color: JarvisTheme.border),
+                                onPressed: () => o.submitUserMessage(prompt),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (o.voice.phase == VoicePhase.listening && o.voice.partialText.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
@@ -275,11 +300,20 @@ class _LiveTaskStrip extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2, color: JarvisTheme.accent),
-            ),
+            if (task.status.isWorking)
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2, color: JarvisTheme.accent),
+              )
+            else
+              Icon(
+                task.status == TaskStatus.paused
+                    ? Icons.pause_circle_outline_rounded
+                    : Icons.hourglass_bottom_rounded,
+                size: 16,
+                color: JarvisTheme.warning,
+              ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -364,7 +398,12 @@ class _MessageBubble extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: JarvisTheme.surfaceRaised,
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: JarvisTheme.warning.withValues(alpha: 0.45)),
+                  border: Border.all(
+                    color: (message.approvalDecision != null
+                            ? JarvisTheme.border
+                            : JarvisTheme.warning)
+                        .withValues(alpha: 0.65),
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -383,25 +422,39 @@ class _MessageBubble extends StatelessWidget {
                       style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
                     ),
                     const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        FilledButton(
-                          onPressed: () => orchestrator.resolveApproval(
-                            message.approval!,
-                            approved: true,
-                          ),
-                          child: const Text('Approve'),
+                    if (message.approvalDecision != null)
+                      Text(
+                        message.approvalDecision == 'approved'
+                            ? 'Approved — no further confirmation needed.'
+                            : 'Cancelled.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: message.approvalDecision == 'approved'
+                              ? JarvisTheme.accent
+                              : JarvisTheme.textSecondary,
                         ),
-                        const SizedBox(width: 8),
-                        TextButton(
-                          onPressed: () => orchestrator.resolveApproval(
-                            message.approval!,
-                            approved: false,
+                      )
+                    else
+                      Row(
+                        children: [
+                          FilledButton(
+                            onPressed: () => orchestrator.resolveApproval(
+                              message.approval!,
+                              approved: true,
+                            ),
+                            child: const Text('Approve'),
                           ),
-                          child: const Text('Cancel'),
-                        ),
-                      ],
-                    ),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: () => orchestrator.resolveApproval(
+                              message.approval!,
+                              approved: false,
+                            ),
+                            child: const Text('Cancel'),
+                          ),
+                        ],
+                      ),
                   ],
                 ),
               ),
