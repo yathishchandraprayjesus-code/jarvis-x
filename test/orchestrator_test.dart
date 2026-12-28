@@ -1,0 +1,252 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jarvis_x_android/core/models.dart';
+import 'package:jarvis_x_android/core/orchestrator.dart';
+import 'package:jarvis_x_android/core/resource_scheduler.dart';
+
+import 'fake_bridge.dart';
+
+void main() {
+  late FakeJarvisBridge bridge;
+  late AssistantOrchestrator orchestrator;
+
+  setUp(() async {
+    bridge = FakeJarvisBridge();
+    orchestrator = AssistantOrchestrator(bridge: bridge);
+    await orchestrator.initialize();
+  });
+
+  tearDown(() {
+    orchestrator.dispose();
+    bridge.dispose();
+  });
+
+  group('External creative workflow fidelity', () {
+    test('Canva request launches real Canva and never substitutes internal generator', () async {
+      await orchestrator.submitUserMessage('Create a product poster in Canva');
+
+      expect(bridge.calls.any((c) => c.startsWith('canva:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Opened Canva');
+      expect(orchestrator.messages.last.verifyExportSinceMs, isNotNull);
+      expect(orchestrator.scheduler.activeTasks.length, 1);
+      expect(orchestrator.scheduler.activeTasks.first.externalWorkflowTool, 'Canva');
+    });
+
+    test('Missing Canva reports unavailable instead of silently generating locally', () async {
+      bridge.canvaInstalled = false;
+      await orchestrator.submitUserMessage('కాన్వా లో పోస్టర్ చేయి');
+
+      expect(bridge.calls.any((c) => c.startsWith('canva:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Canva unavailable');
+      expect(orchestrator.messages.last.content, contains('will not substitute'));
+    });
+
+    test('Google Flow and CapCut route strictly to external workflows', () async {
+      await orchestrator.submitUserMessage('Generate a clip in Google Flow');
+      expect(bridge.calls.any((c) => c.startsWith('google_flow:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Opened Google Flow');
+
+      await orchestrator.submitUserMessage('Edit my video in CapCut');
+      expect(bridge.calls.any((c) => c.startsWith('capcut:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Opened CapCut');
+    });
+  });
+
+  group('WhatsApp approval gate & Telugu contact handling', () {
+    test('Non-trusted Telugu contact pauses for explicit user approval', () async {
+      final result = await orchestrator.tools.dispatch('send_whatsapp_message', {
+        'contact_name': 'రాము',
+        'message': 'నమస్కారం, రేపు కలుద్దాం',
+      });
+
+      expect(bridge.calls.contains('resolveContacts:రాము'), isTrue);
+      expect(bridge.calls.any((c) => c.startsWith('whatsapp:')), isFalse);
+      expect(result.approval, isNotNull);
+      expect(result.statusBadge, 'Needs approval');
+
+      await orchestrator.resolveApproval(result.approval!, approved: true);
+      expect(bridge.calls.contains('whatsapp:రాము:true'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Verified sent');
+    });
+
+    test('Trusted contact executes without approval card', () async {
+      bridge.settings['trusted_whatsapp_contacts'] = 'రాము, Mom';
+      final result = await orchestrator.tools.dispatch('send_whatsapp_message', {
+        'contact_name': 'రాము',
+        'message': 'Reached home',
+      });
+
+      expect(result.approval, isNull);
+      expect(bridge.calls.contains('whatsapp:రాము:true'), isTrue);
+      expect(result.statusBadge, 'Verified sent');
+    });
+  });
+
+  group('Gemini multi-turn tool calling', () {
+    test('Executes functionCall then returns final assistant response', () async {
+      bridge.aiConfig = const AiConfigStatus(hasGeminiKey: true);
+      await orchestrator.refreshStatus();
+
+      var turn = 0;
+      bridge.aiHandler = (model, contentsJson) {
+        turn++;
+        expect(model, 'gemini-3.5-flash-lite');
+        if (turn == 1) {
+          return {
+            'ok': true,
+            'raw_json': jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {
+                        'functionCall': {
+                          'name': 'fetch_product_details',
+                          'args': {'url': 'https://shop.example/kurta'},
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          'ok': true,
+          'raw_json': jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'text': 'Loaded Cotton Kurta (1299 INR) with its real photo.'},
+                  ],
+                },
+              },
+            ],
+          }),
+        };
+      };
+
+      await orchestrator.submitUserMessage('Fetch my first product from https://shop.example/kurta');
+
+      expect(turn, 2);
+      expect(orchestrator.messages.last.statusBadge, 'Real product loaded');
+      expect(orchestrator.messages.last.content, contains('Cotton Kurta'));
+    });
+  });
+
+  group('ResourceScheduler concurrency & controls', () {
+    test('Independent tasks run concurrently while SCREEN tasks serialize', () async {
+      final scheduler = ResourceScheduler(bridge);
+      final screenEvents = <String>[];
+      final g1 = Completer<void>();
+
+      await scheduler.submit(
+        title: 'Screen A',
+        assignedAgent: 'ui',
+        exclusiveResource: DeviceResource.screen,
+        work: (token, update) async {
+          screenEvents.add('A_start');
+          await g1.future;
+          screenEvents.add('A_end');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await scheduler.submit(
+        title: 'Screen B',
+        assignedAgent: 'ui',
+        exclusiveResource: DeviceResource.screen,
+        work: (token, update) async {
+          screenEvents.add('B_start');
+          screenEvents.add('B_end');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      final independentDone = Completer<void>();
+      await scheduler.submit(
+        title: 'Independent Fetch',
+        assignedAgent: 'research',
+        work: (token, update) async {
+          independentDone.complete();
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      await independentDone.future.timeout(const Duration(seconds: 2));
+      expect(screenEvents, ['A_start']);
+
+      g1.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(screenEvents, ['A_start', 'A_end', 'B_start', 'B_end']);
+      scheduler.dispose();
+    });
+
+    test('Pause, resume, and cancel update task state accurately', () async {
+      final scheduler = ResourceScheduler(bridge);
+      final entered = Completer<void>();
+      final gate = Completer<void>();
+
+      final task = await scheduler.submit(
+        title: 'Long Job',
+        assignedAgent: 'worker',
+        work: (token, update) async {
+          entered.complete();
+          await token.checkpoint();
+          await gate.future;
+          await token.checkpoint();
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      await entered.future;
+      await scheduler.pauseTask(task.id);
+      expect(scheduler.tasks.firstWhere((t) => t.id == task.id).status, TaskStatus.paused);
+
+      await scheduler.resumeTask(task.id);
+      expect(scheduler.tasks.firstWhere((t) => t.id == task.id).status, TaskStatus.running);
+
+      await scheduler.cancelTask(task.id);
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(scheduler.tasks.firstWhere((t) => t.id == task.id).status, TaskStatus.cancelled);
+      scheduler.dispose();
+    });
+  });
+
+  group('Android 14 permission states', () {
+    test('Displays partial media access and Accessibility re-toggle states accurately', () {
+      const partial = PermissionItem(
+        key: 'media',
+        title: 'Photos & Videos',
+        description: '',
+        state: 'PARTIAL_GRANTED',
+        dismissed: false,
+      );
+      const rebind = PermissionItem(
+        key: 'accessibility',
+        title: 'Device Control',
+        description: '',
+        state: 'ENABLED_NOT_BOUND',
+        dismissed: false,
+      );
+      const deniedPerm = PermissionItem(
+        key: 'microphone',
+        title: 'Microphone',
+        description: '',
+        state: 'PERMANENTLY_DENIED',
+        dismissed: false,
+      );
+
+      expect(partial.isPartial, isTrue);
+      expect(partial.displayStatus, 'Partial');
+      expect(rebind.isRebindNeeded, isTrue);
+      expect(rebind.displayStatus, 'Re-toggle');
+      expect(deniedPerm.isPermanentlyDenied, isTrue);
+      expect(deniedPerm.displayStatus, 'Open Settings');
+    });
+  });
+}
