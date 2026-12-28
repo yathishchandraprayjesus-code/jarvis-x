@@ -1,0 +1,428 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+
+import 'models.dart';
+
+/// Injectable interface separating business logic & tests from Android channels.
+abstract class JarvisBridge {
+  Stream<Map<String, dynamic>> get events;
+
+  Future<List<PermissionItem>> getPermissionsSnapshot();
+  Future<List<PermissionItem>> requestPermission(String key);
+  Future<void> dismissPermissionForSession(String key);
+  Future<void> openPermissionSettings(String key);
+
+  Future<VoiceStatus> getVoiceStatus();
+  Future<VoiceStatus> configureVoice({String? locale, double? rate});
+  Future<Map<String, dynamic>> startListening({String? locale});
+  Future<void> cancelListening();
+  Future<Map<String, dynamic>> speak(String text, {String? locale});
+  Future<void> stopSpeaking();
+
+  Future<ScreenVisionStatus> getScreenVisionStatus();
+  Future<ScreenVisionStatus> requestScreenVisionConsent();
+  Future<ScreenVisionStatus> stopScreenVision();
+  Future<ScreenVisionStatus> setScreenVisionPaused(bool paused);
+
+  Future<void> setAutomationPaused(bool paused);
+  Future<Map<String, dynamic>> inspectScreen();
+  Future<Map<String, dynamic>> clickText(String text, {bool longClick = false});
+  Future<Map<String, dynamic>> typeText(String target, String text);
+  Future<Map<String, dynamic>> scroll(String direction);
+  Future<Map<String, dynamic>> tapXy(double x, double y);
+  Future<Map<String, dynamic>> navigateGlobal(String action);
+
+  Future<Map<String, bool>> discoverInstalledApps();
+  Future<Map<String, dynamic>> openApp(String name);
+  Future<Map<String, dynamic>> resolveContacts(String query);
+  Future<Map<String, dynamic>> executeWhatsAppMessage({
+    required String contactName,
+    required String phoneNumber,
+    required String body,
+    required bool autoSendAuthorized,
+  });
+  Future<Map<String, dynamic>> launchCanvaWorkflow({
+    required String brief,
+    String? productImageName,
+  });
+  Future<Map<String, dynamic>> launchGoogleFlowWorkflow({
+    required String prompt,
+    String? url,
+  });
+  Future<Map<String, dynamic>> launchCapCutWorkflow({
+    required String brief,
+    String? videoFilename,
+  });
+  Future<Map<String, dynamic>> scanRecentExports(int sinceEpochMs);
+  Future<Map<String, dynamic>> fetchProductFromUrl(String url);
+
+  Future<AiConfigStatus> getAiConfig();
+  Future<AiConfigStatus> saveGeminiApiKey(String apiKey);
+  Future<void> setGeminiModel(String model);
+  Future<Map<String, dynamic>> aiGenerateWithTools({
+    required String model,
+    required String systemInstruction,
+    required String contentsJson,
+    required String toolsJson,
+    required bool attachScreenFrame,
+  });
+
+  Future<String> ensureConversation();
+  Future<List<ChatMessage>> listMessages(String conversationId, {int limit = 80});
+  Future<String> insertMessage(String conversationId, String role, String content);
+  Future<String?> getSetting(String key);
+  Future<void> putSetting(String key, String value);
+  Future<String> saveMemory(String keyName, String content, {String memoryType = 'general'});
+  Future<List<Map<String, dynamic>>> searchMemories(String query, {int limit = 20});
+  Future<bool> deleteMemory(String id);
+  Future<String> upsertTask(AssistantTask task);
+  Future<List<AssistantTask>> listTasks({int limit = 50});
+  Future<List<Map<String, dynamic>>> listNotifications({int limit = 30});
+  Future<void> insertAuditLog(String action, String actor, String detail);
+  Future<Map<String, dynamic>> dbStats();
+}
+
+class MethodChannelJarvisBridge implements JarvisBridge {
+  MethodChannelJarvisBridge();
+
+  static const MethodChannel _channel = MethodChannel('jarvis_x/phone_control');
+  static const EventChannel _eventChannel = EventChannel('jarvis_x/events');
+
+  Stream<Map<String, dynamic>>? _cachedEvents;
+
+  @override
+  Stream<Map<String, dynamic>> get events {
+    _cachedEvents ??= _eventChannel
+        .receiveBroadcastStream()
+        .where((e) => e is Map)
+        .map((e) => _stringKeyMap(e as Map));
+    return _cachedEvents!;
+  }
+
+  Map<String, dynamic> _stringKeyMap(Map<Object?, Object?> raw) {
+    return raw.map((k, v) => MapEntry(k.toString(), v));
+  }
+
+  Future<Map<String, dynamic>> _invokeMap(String method, [Map<String, dynamic>? args]) async {
+    final res = await _channel.invokeMethod<dynamic>(method, args);
+    if (res is Map) return _stringKeyMap(res);
+    return {'ok': false, 'reason': 'Unexpected response from native layer.'};
+  }
+
+  @override
+  Future<List<PermissionItem>> getPermissionsSnapshot() async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('getPermissionsSnapshot') ?? [];
+    return raw
+        .whereType<Map<Object?, Object?>>()
+        .map(PermissionItem.fromMap)
+        .toList();
+  }
+
+  @override
+  Future<List<PermissionItem>> requestPermission(String key) async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('requestPermission', {'key': key}) ?? [];
+    return raw
+        .whereType<Map<Object?, Object?>>()
+        .map(PermissionItem.fromMap)
+        .toList();
+  }
+
+  @override
+  Future<void> dismissPermissionForSession(String key) async {
+    await _channel.invokeMethod<void>('dismissPermissionForSession', {'key': key});
+  }
+
+  @override
+  Future<void> openPermissionSettings(String key) async {
+    await _channel.invokeMethod<void>('openPermissionSettings', {'key': key});
+  }
+
+  @override
+  Future<VoiceStatus> getVoiceStatus() async {
+    return VoiceStatus.fromMap(await _invokeMap('getVoiceStatus'));
+  }
+
+  @override
+  Future<VoiceStatus> configureVoice({String? locale, double? rate}) async {
+    return VoiceStatus.fromMap(
+      await _invokeMap('configureVoice', {
+        'locale': ?locale,
+        'rate': ?rate,
+      }),
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> startListening({String? locale}) {
+    return _invokeMap('startListening', {'locale': ?locale});
+  }
+
+  @override
+  Future<void> cancelListening() async {
+    await _channel.invokeMethod<void>('cancelListening');
+  }
+
+  @override
+  Future<Map<String, dynamic>> speak(String text, {String? locale}) {
+    return _invokeMap('speak', {'text': text, 'locale': ?locale});
+  }
+
+  @override
+  Future<void> stopSpeaking() async {
+    await _channel.invokeMethod<void>('stopSpeaking');
+  }
+
+  @override
+  Future<ScreenVisionStatus> getScreenVisionStatus() async {
+    return ScreenVisionStatus.fromMap(await _invokeMap('getScreenVisionStatus'));
+  }
+
+  @override
+  Future<ScreenVisionStatus> requestScreenVisionConsent() async {
+    return ScreenVisionStatus.fromMap(await _invokeMap('requestScreenVisionConsent'));
+  }
+
+  @override
+  Future<ScreenVisionStatus> stopScreenVision() async {
+    return ScreenVisionStatus.fromMap(await _invokeMap('stopScreenVision'));
+  }
+
+  @override
+  Future<ScreenVisionStatus> setScreenVisionPaused(bool paused) async {
+    return ScreenVisionStatus.fromMap(
+      await _invokeMap('setScreenVisionPaused', {'paused': paused}),
+    );
+  }
+
+  @override
+  Future<void> setAutomationPaused(bool paused) async {
+    await _channel.invokeMethod<void>('setAutomationPaused', {'paused': paused});
+  }
+
+  @override
+  Future<Map<String, dynamic>> inspectScreen() => _invokeMap('inspectScreen');
+
+  @override
+  Future<Map<String, dynamic>> clickText(String text, {bool longClick = false}) =>
+      _invokeMap('accessibilityClickText', {'text': text, 'longClick': longClick});
+
+  @override
+  Future<Map<String, dynamic>> typeText(String target, String text) =>
+      _invokeMap('accessibilityTypeText', {'target': target, 'text': text});
+
+  @override
+  Future<Map<String, dynamic>> scroll(String direction) =>
+      _invokeMap('accessibilityScroll', {'direction': direction});
+
+  @override
+  Future<Map<String, dynamic>> tapXy(double x, double y) =>
+      _invokeMap('accessibilityTapXy', {'x': x, 'y': y});
+
+  @override
+  Future<Map<String, dynamic>> navigateGlobal(String action) =>
+      _invokeMap('accessibilityNavigate', {'action': action});
+
+  @override
+  Future<Map<String, bool>> discoverInstalledApps() async {
+    final map = await _invokeMap('discoverInstalledApps');
+    return map.map((k, v) => MapEntry(k, v == true));
+  }
+
+  @override
+  Future<Map<String, dynamic>> openApp(String name) => _invokeMap('openApp', {'name': name});
+
+  @override
+  Future<Map<String, dynamic>> resolveContacts(String query) =>
+      _invokeMap('resolveContacts', {'query': query});
+
+  @override
+  Future<Map<String, dynamic>> executeWhatsAppMessage({
+    required String contactName,
+    required String phoneNumber,
+    required String body,
+    required bool autoSendAuthorized,
+  }) {
+    return _invokeMap('executeWhatsAppMessage', {
+      'contactName': contactName,
+      'phoneNumber': phoneNumber,
+      'body': body,
+      'autoSendAuthorized': autoSendAuthorized,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> launchCanvaWorkflow({
+    required String brief,
+    String? productImageName,
+  }) {
+    return _invokeMap('launchCanvaWorkflow', {
+      'brief': brief,
+      'productImageName': ?productImageName,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> launchGoogleFlowWorkflow({
+    required String prompt,
+    String? url,
+  }) {
+    return _invokeMap('launchGoogleFlowWorkflow', {
+      'prompt': prompt,
+      'url': ?url,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> launchCapCutWorkflow({
+    required String brief,
+    String? videoFilename,
+  }) {
+    return _invokeMap('launchCapCutWorkflow', {
+      'brief': brief,
+      'videoFilename': ?videoFilename,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> scanRecentExports(int sinceEpochMs) =>
+      _invokeMap('scanRecentExports', {'sinceEpochMs': sinceEpochMs});
+
+  @override
+  Future<Map<String, dynamic>> fetchProductFromUrl(String url) =>
+      _invokeMap('fetchProductFromUrl', {'url': url});
+
+  @override
+  Future<AiConfigStatus> getAiConfig() async {
+    final map = await _invokeMap('getAiConfig');
+    return AiConfigStatus(
+      hasGeminiKey: map['has_gemini_key'] == true,
+      model: map['model']?.toString() ?? 'gemini-3.5-flash-lite',
+    );
+  }
+
+  @override
+  Future<AiConfigStatus> saveGeminiApiKey(String apiKey) async {
+    final map = await _invokeMap('saveGeminiApiKey', {'apiKey': apiKey});
+    final cfg = await getAiConfig();
+    if (map['ok'] != true) {
+      throw PlatformException(code: 'KEYSTORE_ERROR', message: 'Failed to store API key securely.');
+    }
+    return cfg;
+  }
+
+  @override
+  Future<void> setGeminiModel(String model) async {
+    await _channel.invokeMethod<void>('setGeminiModel', {'model': model});
+  }
+
+  @override
+  Future<Map<String, dynamic>> aiGenerateWithTools({
+    required String model,
+    required String systemInstruction,
+    required String contentsJson,
+    required String toolsJson,
+    required bool attachScreenFrame,
+  }) {
+    return _invokeMap('aiGenerateWithTools', {
+      'model': model,
+      'systemInstruction': systemInstruction,
+      'contentsJson': contentsJson,
+      'toolsJson': toolsJson,
+      'attachScreenFrame': attachScreenFrame,
+    });
+  }
+
+  @override
+  Future<String> ensureConversation() async {
+    return await _channel.invokeMethod<String>('ensureConversation') ?? 'conv_main';
+  }
+
+  @override
+  Future<List<ChatMessage>> listMessages(String conversationId, {int limit = 80}) async {
+    final raw = await _channel.invokeMethod<List<dynamic>>(
+          'listMessages',
+          {'conversationId': conversationId, 'limit': limit},
+        ) ??
+        [];
+    return raw.whereType<Map<Object?, Object?>>().map((m) {
+      return ChatMessage(
+        id: m['id']?.toString() ?? '',
+        role: m['role']?.toString() ?? 'user',
+        content: m['content']?.toString() ?? '',
+        createdAt: m['created_at']?.toString() ?? '',
+      );
+    }).toList();
+  }
+
+  @override
+  Future<String> insertMessage(String conversationId, String role, String content) async {
+    return await _channel.invokeMethod<String>(
+          'insertMessage',
+          {'conversationId': conversationId, 'role': role, 'content': content},
+        ) ??
+        '';
+  }
+
+  @override
+  Future<String?> getSetting(String key) =>
+      _channel.invokeMethod<String>('getSetting', {'key': key});
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    await _channel.invokeMethod<void>('putSetting', {'key': key, 'value': value});
+  }
+
+  @override
+  Future<String> saveMemory(String keyName, String content, {String memoryType = 'general'}) async {
+    return await _channel.invokeMethod<String>(
+          'saveMemory',
+          {'keyName': keyName, 'content': content, 'memoryType': memoryType},
+        ) ??
+        '';
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> searchMemories(String query, {int limit = 20}) async {
+    final raw = await _channel.invokeMethod<List<dynamic>>(
+          'searchMemories',
+          {'query': query, 'limit': limit},
+        ) ??
+        [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<bool> deleteMemory(String id) async {
+    return await _channel.invokeMethod<bool>('deleteMemory', {'id': id}) ?? false;
+  }
+
+  @override
+  Future<String> upsertTask(AssistantTask task) async {
+    return await _channel.invokeMethod<String>('upsertTask', task.toDbMap()) ?? task.id;
+  }
+
+  @override
+  Future<List<AssistantTask>> listTasks({int limit = 50}) async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('listTasks', {'limit': limit}) ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(AssistantTask.fromDbMap).toList();
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listNotifications({int limit = 30}) async {
+    final raw =
+        await _channel.invokeMethod<List<dynamic>>('listNotifications', {'limit': limit}) ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<void> insertAuditLog(String action, String actor, String detail) async {
+    await _channel.invokeMethod<void>(
+      'insertAuditLog',
+      {'action': action, 'actor': actor, 'detail': detail},
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> dbStats() => _invokeMap('dbStats');
+}

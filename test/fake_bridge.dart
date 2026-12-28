@@ -1,0 +1,370 @@
+import 'dart:async';
+
+import 'package:jarvis_x_android/core/models.dart';
+import 'package:jarvis_x_android/core/native_bridge.dart';
+
+class FakeJarvisBridge implements JarvisBridge {
+  final StreamController<Map<String, dynamic>> eventController =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  final Map<String, String> settings = {};
+  final List<ChatMessage> storedMessages = [];
+  final List<AssistantTask> storedTasks = [];
+  final List<String> auditActions = [];
+  final List<String> calls = [];
+
+  AiConfigStatus aiConfig = const AiConfigStatus(hasGeminiKey: false);
+  VoiceStatus voiceStatus = const VoiceStatus(micGranted: true, recognizerAvailable: true, ttsReady: true);
+  ScreenVisionStatus visionStatus = const ScreenVisionStatus();
+  List<PermissionItem> permissionsSnapshot = const [
+    PermissionItem(
+      key: 'microphone',
+      title: 'Microphone',
+      description: 'Mic',
+      state: 'GRANTED',
+      dismissed: false,
+    ),
+    PermissionItem(
+      key: 'media',
+      title: 'Photos & Videos',
+      description: 'Media',
+      state: 'PARTIAL_GRANTED',
+      dismissed: false,
+    ),
+    PermissionItem(
+      key: 'accessibility',
+      title: 'Device Control',
+      description: 'A11y',
+      state: 'ENABLED_NOT_BOUND',
+      dismissed: false,
+    ),
+  ];
+
+  bool canvaInstalled = true;
+  bool capCutInstalled = true;
+  Map<String, dynamic> Function(String name, String contentsJson)? aiHandler;
+  Map<String, dynamic> contactsResult = {
+    'ok': true,
+    'matches': [
+      {'name': 'రాము', 'phone': '+919876543210'},
+    ],
+    'count': 1,
+  };
+  bool whatsappSentVerified = true;
+  int lastExportCount = 0;
+
+  @override
+  Stream<Map<String, dynamic>> get events => eventController.stream;
+
+  @override
+  Future<List<PermissionItem>> getPermissionsSnapshot() async => permissionsSnapshot;
+
+  @override
+  Future<List<PermissionItem>> requestPermission(String key) async {
+    calls.add('requestPermission:$key');
+    return permissionsSnapshot;
+  }
+
+  @override
+  Future<void> dismissPermissionForSession(String key) async {
+    calls.add('dismissPermission:$key');
+  }
+
+  @override
+  Future<void> openPermissionSettings(String key) async {
+    calls.add('openSettings:$key');
+  }
+
+  @override
+  Future<VoiceStatus> getVoiceStatus() async => voiceStatus;
+
+  @override
+  Future<VoiceStatus> configureVoice({String? locale, double? rate}) async {
+    voiceStatus = voiceStatus.copyWith(locale: locale, speechRate: rate);
+    return voiceStatus;
+  }
+
+  @override
+  Future<Map<String, dynamic>> startListening({String? locale}) async {
+    calls.add('startListening:${locale ?? ''}');
+    return {'ok': true, 'text': 'status', 'locale': locale ?? 'en-IN'};
+  }
+
+  @override
+  Future<void> cancelListening() async {
+    calls.add('cancelListening');
+  }
+
+  @override
+  Future<Map<String, dynamic>> speak(String text, {String? locale}) async {
+    calls.add('speak:$text');
+    return {'ok': true};
+  }
+
+  @override
+  Future<void> stopSpeaking() async {
+    calls.add('stopSpeaking');
+  }
+
+  @override
+  Future<ScreenVisionStatus> getScreenVisionStatus() async => visionStatus;
+
+  @override
+  Future<ScreenVisionStatus> requestScreenVisionConsent() async {
+    visionStatus = const ScreenVisionStatus(active: true, width: 720, height: 1600, detail: 'Active (720x1600)');
+    return visionStatus;
+  }
+
+  @override
+  Future<ScreenVisionStatus> stopScreenVision() async {
+    visionStatus = const ScreenVisionStatus(active: false, detail: 'Off');
+    return visionStatus;
+  }
+
+  @override
+  Future<ScreenVisionStatus> setScreenVisionPaused(bool paused) async {
+    visionStatus = ScreenVisionStatus(active: visionStatus.active, paused: paused);
+    return visionStatus;
+  }
+
+  @override
+  Future<void> setAutomationPaused(bool paused) async {}
+
+  @override
+  Future<Map<String, dynamic>> inspectScreen() async => {
+        'ok': true,
+        'active_package': 'com.example.app',
+        'elements': [],
+      };
+
+  @override
+  Future<Map<String, dynamic>> clickText(String text, {bool longClick = false}) async =>
+      {'ok': true, 'verified': true, 'ui_changed': true, 'matched_label': text};
+
+  @override
+  Future<Map<String, dynamic>> typeText(String target, String text) async =>
+      {'ok': true, 'verified': true, 'typed': text};
+
+  @override
+  Future<Map<String, dynamic>> scroll(String direction) async =>
+      {'ok': true, 'verified': true, 'ui_changed': true};
+
+  @override
+  Future<Map<String, dynamic>> tapXy(double x, double y) async =>
+      {'ok': true, 'verified': true, 'ui_changed': true};
+
+  @override
+  Future<Map<String, dynamic>> navigateGlobal(String action) async =>
+      {'ok': true, 'action': action};
+
+  @override
+  Future<Map<String, bool>> discoverInstalledApps() async => {
+        'canva': canvaInstalled,
+        'capcut': capCutInstalled,
+        'whatsapp': true,
+      };
+
+  @override
+  Future<Map<String, dynamic>> openApp(String name) async {
+    calls.add('openApp:$name');
+    return {
+      'ok': true,
+      'status': 'LAUNCHED_AWAITING_ACTION',
+      'reason': 'Opened $name. Opening an app is not task completion yet.',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> resolveContacts(String query) async {
+    calls.add('resolveContacts:$query');
+    return contactsResult;
+  }
+
+  @override
+  Future<Map<String, dynamic>> executeWhatsAppMessage({
+    required String contactName,
+    required String phoneNumber,
+    required String body,
+    required bool autoSendAuthorized,
+  }) async {
+    calls.add('whatsapp:$contactName:$autoSendAuthorized');
+    return {
+      'ok': whatsappSentVerified,
+      'status': whatsappSentVerified ? 'VERIFIED_SENT' : 'DRAFT_READY_IN_WHATSAPP',
+      'verified_sent': whatsappSentVerified,
+      'reason': whatsappSentVerified
+          ? 'Verified WhatsApp message sent to "$contactName".'
+          : 'Draft ready in WhatsApp for "$contactName".',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> launchCanvaWorkflow({
+    required String brief,
+    String? productImageName,
+  }) async {
+    calls.add('canva:$brief');
+    if (!canvaInstalled) {
+      return {
+        'ok': false,
+        'status': 'APP_NOT_INSTALLED',
+        'reason': 'Canva is not installed — JARVIS X will not substitute an internal generator.',
+      };
+    }
+    return {
+      'ok': true,
+      'status': 'OPENED_EXTERNAL_AWAITING_EXPORT',
+      'started_at_ms': 1700000000000,
+      'reason': 'Opened Canva with your brief copied to clipboard.',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> launchGoogleFlowWorkflow({
+    required String prompt,
+    String? url,
+  }) async {
+    calls.add('google_flow:$prompt');
+    return {
+      'ok': true,
+      'status': 'OPENED_EXTERNAL_AWAITING_EXPORT',
+      'started_at_ms': 1700000001000,
+      'reason': 'Opened Google Flow in Chrome with your prompt copied to clipboard.',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> launchCapCutWorkflow({
+    required String brief,
+    String? videoFilename,
+  }) async {
+    calls.add('capcut:$brief');
+    if (!capCutInstalled) {
+      return {
+        'ok': false,
+        'status': 'APP_NOT_INSTALLED',
+        'reason': 'CapCut is not installed — JARVIS X will not substitute an internal generator.',
+      };
+    }
+    return {
+      'ok': true,
+      'status': 'OPENED_EXTERNAL_AWAITING_EXPORT',
+      'started_at_ms': 1700000002000,
+      'reason': 'Opened CapCut with your editing brief on clipboard.',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> scanRecentExports(int sinceEpochMs) async => {
+        'ok': true,
+        'count': lastExportCount,
+        'reason': lastExportCount > 0
+            ? 'Verified $lastExportCount newly exported media file(s).'
+            : 'No newly exported media file detected since workflow started.',
+      };
+
+  @override
+  Future<Map<String, dynamic>> fetchProductFromUrl(String url) async => {
+        'ok': true,
+        'url': url,
+        'title': 'Cotton Kurta',
+        'price': '1299',
+        'currency': 'INR',
+        'local_image_filename': 'product_123.jpg',
+      };
+
+  @override
+  Future<AiConfigStatus> getAiConfig() async => aiConfig;
+
+  @override
+  Future<AiConfigStatus> saveGeminiApiKey(String apiKey) async {
+    aiConfig = AiConfigStatus(hasGeminiKey: apiKey.trim().isNotEmpty, model: aiConfig.model);
+    return aiConfig;
+  }
+
+  @override
+  Future<void> setGeminiModel(String model) async {
+    aiConfig = AiConfigStatus(hasGeminiKey: aiConfig.hasGeminiKey, model: model);
+  }
+
+  @override
+  Future<Map<String, dynamic>> aiGenerateWithTools({
+    required String model,
+    required String systemInstruction,
+    required String contentsJson,
+    required String toolsJson,
+    required bool attachScreenFrame,
+  }) async {
+    final handler = aiHandler;
+    if (handler != null) return handler(model, contentsJson);
+    return {
+      'ok': true,
+      'raw_json':
+          '{"candidates":[{"content":{"parts":[{"text":"Ready."}]}}]}',
+    };
+  }
+
+  @override
+  Future<String> ensureConversation() async => 'conv_main';
+
+  @override
+  Future<List<ChatMessage>> listMessages(String conversationId, {int limit = 80}) async =>
+      List.of(storedMessages);
+
+  @override
+  Future<String> insertMessage(String conversationId, String role, String content) async {
+    final id = 'm_${storedMessages.length + 1}';
+    storedMessages.add(
+      ChatMessage(
+        id: id,
+        role: role,
+        content: content,
+        createdAt: DateTime.now().toUtc().toIso8601String(),
+      ),
+    );
+    return id;
+  }
+
+  @override
+  Future<String?> getSetting(String key) async => settings[key];
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    settings[key] = value;
+  }
+
+  @override
+  Future<String> saveMemory(String keyName, String content, {String memoryType = 'general'}) async =>
+      'mem_1';
+
+  @override
+  Future<List<Map<String, dynamic>>> searchMemories(String query, {int limit = 20}) async => [];
+
+  @override
+  Future<bool> deleteMemory(String id) async => true;
+
+  @override
+  Future<String> upsertTask(AssistantTask task) async {
+    storedTasks.removeWhere((t) => t.id == task.id);
+    storedTasks.add(task);
+    return task.id;
+  }
+
+  @override
+  Future<List<AssistantTask>> listTasks({int limit = 50}) async => List.of(storedTasks);
+
+  @override
+  Future<List<Map<String, dynamic>>> listNotifications({int limit = 30}) async => [];
+
+  @override
+  Future<void> insertAuditLog(String action, String actor, String detail) async {
+    auditActions.add('$action:$detail');
+  }
+
+  @override
+  Future<Map<String, dynamic>> dbStats() async => {'engine': 'fake'};
+
+  void dispose() {
+    eventController.close();
+  }
+}
