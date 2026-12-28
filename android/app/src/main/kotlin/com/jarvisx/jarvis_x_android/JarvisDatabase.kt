@@ -464,6 +464,161 @@ class JarvisDatabase(context: Context) :
         writableDatabase.update("website_monitors", cv, "id = ?", arrayOf(id))
     }
 
+    fun upsertWebsiteMonitor(id: String, label: String, url: String): String {
+        val safeId = id.ifBlank { "mon_${UUID.randomUUID()}" }
+        val cv = ContentValues().apply {
+            put("id", safeId)
+            put("label", label.take(120))
+            put("url", url.trim())
+            put("updated_at", utcNow())
+        }
+        writableDatabase.insertWithOnConflict("website_monitors", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return safeId
+    }
+
+    fun upsertAppCapability(appKey: String, displayName: String, packageName: String, status: String) {
+        val cv = ContentValues().apply {
+            put("app_key", appKey)
+            put("display_name", displayName)
+            put("package_name", packageName)
+            put("status", status)
+            put("updated_at", utcNow())
+        }
+        writableDatabase.insertWithOnConflict("app_capabilities", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listAppCapabilities(): List<Map<String, Any?>> {
+        val rows = mutableListOf<Map<String, Any?>>()
+        readableDatabase.rawQuery(
+            "SELECT app_key, display_name, package_name, status, updated_at FROM app_capabilities ORDER BY display_name ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                rows.add(
+                    mapOf(
+                        "app_key" to c.getString(0),
+                        "display_name" to c.getString(1),
+                        "package_name" to c.getString(2),
+                        "status" to c.getString(3),
+                        "updated_at" to c.getString(4),
+                    )
+                )
+            }
+        }
+        return rows
+    }
+
+    fun upsertOvernightQueue(
+        id: String,
+        title: String,
+        objective: String,
+        status: String,
+        checkpointJson: String,
+    ): String {
+        val safeId = id.ifBlank { "queue_${UUID.randomUUID()}" }
+        val cv = ContentValues().apply {
+            put("id", safeId)
+            put("title", title.take(160))
+            put("objective", objective.take(800))
+            put("status", status)
+            put("checkpoint_json", checkpointJson)
+            put("updated_at", utcNow())
+        }
+        writableDatabase.insertWithOnConflict("overnight_queues", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return safeId
+    }
+
+    fun listOvernightQueues(limit: Int = 30): List<Map<String, Any?>> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val rows = mutableListOf<Map<String, Any?>>()
+        readableDatabase.rawQuery(
+            "SELECT id, title, objective, status, checkpoint_json, updated_at FROM overnight_queues ORDER BY updated_at DESC LIMIT ?",
+            arrayOf(safeLimit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                rows.add(
+                    mapOf(
+                        "id" to c.getString(0),
+                        "title" to c.getString(1),
+                        "objective" to c.getString(2),
+                        "status" to c.getString(3),
+                        "checkpoint_json" to c.getString(4),
+                        "updated_at" to c.getString(5),
+                    )
+                )
+            }
+        }
+        return rows
+    }
+
+    fun upsertProjectContext(
+        id: String,
+        title: String,
+        summary: String,
+        designNotes: String,
+        lastDecision: String,
+        status: String = "ACTIVE",
+    ): String {
+        val safeId = id.ifBlank { "proj_${UUID.randomUUID()}" }
+        val cv = ContentValues().apply {
+            put("id", safeId)
+            put("title", title.take(140))
+            put("summary", summary.take(2000))
+            put("design_notes", designNotes.take(2000))
+            put("last_decision", lastDecision.take(1000))
+            put("status", status)
+            put("updated_at", utcNow())
+        }
+        writableDatabase.insertWithOnConflict("project_contexts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return safeId
+    }
+
+    fun listProjectContexts(): List<Map<String, Any?>> {
+        val rows = mutableListOf<Map<String, Any?>>()
+        readableDatabase.rawQuery(
+            "SELECT id, title, summary, design_notes, last_decision, status, updated_at FROM project_contexts ORDER BY updated_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                rows.add(
+                    mapOf(
+                        "id" to c.getString(0),
+                        "title" to c.getString(1),
+                        "summary" to c.getString(2),
+                        "design_notes" to c.getString(3),
+                        "last_decision" to c.getString(4),
+                        "status" to c.getString(5),
+                        "updated_at" to c.getString(6),
+                    )
+                )
+            }
+        }
+        return rows
+    }
+
+    fun upsertApproval(id: String, taskId: String?, title: String, reason: String, status: String) {
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("task_id", taskId)
+            put("title", title.take(180))
+            put("reason", reason.take(600))
+            put("status", status)
+            put("created_at", utcNow())
+        }
+        writableDatabase.insertWithOnConflict("approvals", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listResolvedApprovalIds(): List<String> {
+        val ids = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT id FROM approvals WHERE status IN ('APPROVED', 'CANCELLED') ORDER BY created_at DESC LIMIT 200",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) ids.add(c.getString(0))
+        }
+        return ids
+    }
+
     companion object {
         const val DB_NAME = "jarvis_x_standalone.db"
         const val DB_VERSION = 2

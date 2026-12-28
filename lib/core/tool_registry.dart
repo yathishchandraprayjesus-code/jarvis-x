@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'authorization_policy.dart';
+import 'business_workspace.dart';
+import 'delegation_engine.dart';
 import 'models.dart';
 import 'native_bridge.dart';
 import 'resource_scheduler.dart';
@@ -22,22 +24,25 @@ class ToolDispatchResult {
 /// Defines Gemini function declarations and executes real device tools.
 ///
 /// Enforces:
-/// 1. Routine low-risk actions (apps, navigation, search, media, authorized
-///    screen inspection) execute directly without redundant approval cards.
-/// 2. External creative tools (Canva, Google Flow, CapCut, Muse) launch ONLY
-///    those real apps/URLs — never silently substituting an internal generator.
-/// 3. WhatsApp sending obeys AuthorizationPolicy + header recipient verification.
-/// 4. Verified exports automatically close waiting external workflow tasks.
+/// 1. Phone-native AI-to-AI orchestration via AccessibilityService (`send_prompt_to_ai_app`).
+/// 2. External creative tools (Canva, Google Flow, CapCut, Adobe Express, Muse)
+///    NEVER silently fall back to an internal generator.
+/// 3. Fourthwall business audits report ONLY real observed data (never fake sales/orders).
+/// 4. Routine actions run directly; sensitive writes persist approval state in SQLite.
 class JarvisToolRegistry {
   JarvisToolRegistry({
     required this.bridge,
     required this.scheduler,
     required this.policy,
+    required this.delegation,
+    required this.business,
   });
 
   final JarvisBridge bridge;
   final ResourceScheduler scheduler;
   final AuthorizationPolicy policy;
+  final DelegationEngine delegation;
+  final BusinessWorkspace business;
 
   String declarationsJson() => jsonEncode(_declarations);
 
@@ -45,8 +50,51 @@ class JarvisToolRegistry {
     {
       'name': 'get_device_status',
       'description':
-          'Check live permissions (granted/missing/restricted), screen vision status, installed apps, Muse availability, and Telugu/English TTS readiness.',
+          'Check live permissions (granted/missing/restricted), screen vision status, installed AI/creative apps, Muse status, and Telugu/English TTS readiness.',
       'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'discover_ai_apps',
+      'description':
+          'Scan installed AI and creative apps on this phone (Muse, ChatGPT, Claude, Perplexity, Copilot, Gemini, Canva, CapCut, Adobe Express, Google Flow) and persist them.',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'send_prompt_to_ai_app',
+      'description':
+          'PHONE-NATIVE AI-TO-AI: Launch an installed AI app (e.g. muse, chatgpt, claude, perplexity, copilot, google_flow), enter a prompt through its real UI using AccessibilityService, submit it, wait for the real response text to stabilize, and return ONLY what actually appeared on screen.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'app_key': {'type': 'STRING', 'description': 'muse, chatgpt, claude, perplexity, copilot, gemini_app, or google_flow'},
+          'prompt': {'type': 'STRING'},
+        },
+        'required': ['app_key', 'prompt'],
+      },
+    },
+    {
+      'name': 'run_grace_of_lord_marketing',
+      'description':
+          'Run the autonomous multi-step GRACE OF LORD marketing delegation workflow: inspect real Fourthwall storefront, discover AI apps, coordinate Muse research (if accessible), stage real product photo in Canva, and optionally stage Google Flow video prompt.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'objective': {'type': 'STRING'},
+          'include_video': {'type': 'BOOLEAN'},
+        },
+        'required': ['objective'],
+      },
+    },
+    {
+      'name': 'audit_fourthwall_storefront',
+      'description':
+          'Audit the real HTTPS Fourthwall storefront homepage and sample real product pages for missing titles, prices, descriptions, or images.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'url': {'type': 'STRING'},
+        },
+      },
     },
     {
       'name': 'detect_muse',
@@ -55,7 +103,7 @@ class JarvisToolRegistry {
     },
     {
       'name': 'open_muse_workflow',
-      'description': 'Open the installed Muse app (or muse.ai in browser if no standalone app is installed), staging any optional prompt on clipboard.',
+      'description': 'Open the installed Muse app (or muse.ai in browser), staging any optional prompt on clipboard.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -71,12 +119,11 @@ class JarvisToolRegistry {
     },
     {
       'name': 'click_screen_element',
-      'description':
-          'Tap a visible button or text label on the active screen and verify whether the screen updated.',
+      'description': 'Tap a visible button or text label on the active screen and verify whether the screen updated.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
-          'label': {'type': 'STRING', 'description': 'Visible label, content description, hint, or view ID.'},
+          'label': {'type': 'STRING'},
           'long_click': {'type': 'BOOLEAN'},
         },
         'required': ['label'],
@@ -84,13 +131,12 @@ class JarvisToolRegistry {
     },
     {
       'name': 'type_screen_text',
-      'description':
-          'Type text into a visible input field (matches label, hintText, or ID) and verify the resulting field contents.',
+      'description': 'Type text into a visible input field (label, hintText, or ID) and verify the resulting text.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
-          'target': {'type': 'STRING', 'description': 'Hint, label, or ID of the editable field (leave empty for first editable field).'},
-          'text': {'type': 'STRING', 'description': 'Exact text to enter.'},
+          'target': {'type': 'STRING'},
+          'text': {'type': 'STRING'},
         },
         'required': ['text'],
       },
@@ -112,15 +158,14 @@ class JarvisToolRegistry {
       'parameters': {
         'type': 'OBJECT',
         'properties': {
-          'action': {'type': 'STRING', 'description': 'back, home, or recents'},
+          'action': {'type': 'STRING'},
         },
         'required': ['action'],
       },
     },
     {
       'name': 'open_app',
-      'description':
-          'Launch any installed app by name or package (dynamic launcher lookup). Opening an app is NOT final task completion; inspect & interact next when a goal requires it.',
+      'description': 'Launch any installed app by name or package. Opening an app is NOT final task completion.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -131,7 +176,7 @@ class JarvisToolRegistry {
     },
     {
       'name': 'search_web',
-      'description': 'Open a Google search in Chrome for the requested query.',
+      'description': 'Open a Google search in Chrome.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -142,13 +187,36 @@ class JarvisToolRegistry {
     },
     {
       'name': 'play_media',
-      'description': 'Open YouTube search results for a song, video, or media query (then use Accessibility to tap the video if bound).',
+      'description': 'Open YouTube search results for a song or video.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
           'query': {'type': 'STRING'},
         },
         'required': ['query'],
+      },
+    },
+    {
+      'name': 'control_media',
+      'description': 'Control active media playback or volume: play, pause, resume, toggle, next, previous, volume_up, volume_down, mute.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'action': {'type': 'STRING'},
+        },
+        'required': ['action'],
+      },
+    },
+    {
+      'name': 'dial_contact',
+      'description': 'Resolve an English or Telugu contact name and open the Android dialer (safe ACTION_DIAL handoff).',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'contact_name': {'type': 'STRING'},
+          'phone_number': {'type': 'STRING'},
+        },
+        'required': ['contact_name'],
       },
     },
     {
@@ -164,8 +232,7 @@ class JarvisToolRegistry {
     },
     {
       'name': 'send_whatsapp_message',
-      'description':
-          'Prepare or send a WhatsApp message. Follows user AuthorizationPolicy and always verifies the conversation header before tapping Send.',
+      'description': 'Prepare or send a WhatsApp message respecting AuthorizationPolicy and header verification.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -183,8 +250,7 @@ class JarvisToolRegistry {
     },
     {
       'name': 'fetch_product_details',
-      'description':
-          'Fetch real product title, price, description, and download the real product photograph from an HTTPS storefront/product URL.',
+      'description': 'Fetch real product info and download the real product photograph from an HTTPS storefront URL.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -195,8 +261,19 @@ class JarvisToolRegistry {
     },
     {
       'name': 'open_canva_workflow',
-      'description':
-          'Open the real Canva app with a staged design brief and real product photo (auto-uses latest fetched product image if omitted). NEVER substitute an internal generator.',
+      'description': 'Open real Canva with design brief and real product photo. NEVER substitute internal generator.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'brief': {'type': 'STRING'},
+          'product_image_filename': {'type': 'STRING'},
+        },
+        'required': ['brief'],
+      },
+    },
+    {
+      'name': 'open_adobe_express_workflow',
+      'description': 'Open real Adobe Express with design brief and real product photo. NEVER substitute internal generator.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -208,8 +285,7 @@ class JarvisToolRegistry {
     },
     {
       'name': 'open_google_flow_workflow',
-      'description':
-          'Open Google Flow in Chrome, copy prompt to clipboard, and stage prompt via Accessibility when bound. NEVER substitute an internal generator.',
+      'description': 'Open Google Flow in Chrome and stage prompt via clipboard/Accessibility. NEVER substitute internal generator.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -220,8 +296,7 @@ class JarvisToolRegistry {
     },
     {
       'name': 'open_capcut_workflow',
-      'description':
-          'Open the real CapCut app with an editing brief and optional video or real product image. NEVER substitute an internal generator.',
+      'description': 'Open real CapCut with editing brief and optional video or real product image. NEVER substitute internal generator.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -233,7 +308,7 @@ class JarvisToolRegistry {
     },
     {
       'name': 'verify_recent_export',
-      'description': 'Scan MediaStore to verify a newly exported image/video and close any matching waiting creative workflow task.',
+      'description': 'Scan MediaStore to verify a newly exported image/video and close matching waiting workflow tasks.',
       'parameters': {
         'type': 'OBJECT',
         'properties': {
@@ -313,6 +388,69 @@ class JarvisToolRegistry {
           },
         );
 
+      case 'discover_ai_apps':
+        final apps = await bridge.discoverAiApps();
+        return ToolDispatchResult(
+          payload: {'ok': true, 'count': apps.length, 'apps': apps},
+          statusBadge: 'AI apps synced',
+        );
+
+      case 'send_prompt_to_ai_app':
+        final appKey = args['app_key']?.toString() ?? '';
+        final prompt = args['prompt']?.toString() ?? '';
+        final res = await bridge.sendPromptToPhoneAiApp(appKey: appKey, prompt: prompt);
+        final status = res['status']?.toString() ?? '';
+        await bridge.insertAuditLog('ai_to_ai.$appKey', 'phone_native_bridge', status);
+        return ToolDispatchResult(
+          payload: res,
+          statusBadge: switch (status) {
+            'RESPONSE_CAPTURED' => 'Response captured',
+            'AUTH_OR_CHECK_REQUIRED' => 'Sign-in required',
+            'ACCESSIBILITY_NOT_BOUND' => 'Device control off',
+            'SUBMIT_CONTROL_NOT_FOUND' => 'Tap Send in app',
+            _ => res['ok'] == true ? 'Done' : 'Needs attention',
+          },
+        );
+
+      case 'run_grace_of_lord_marketing':
+        final objective = args['objective']?.toString() ?? 'Prepare today\'s GRACE OF LORD marketing';
+        final includeVideo = args['include_video'] == true;
+        final wf = await delegation.runGraceOfLordMarketingWorkflow(
+          storefrontUrl: business.storefrontUrl,
+          objective: objective,
+          includeVideo: includeVideo,
+        );
+        return ToolDispatchResult(
+          payload: {
+            'ok': wf.stage != DelegationStage.failed,
+            'workflow_id': wf.id,
+            'stage': wf.stage.name,
+            'review_summary': wf.reviewSummary,
+            'steps': wf.steps.map((s) => s.toJson()).toList(),
+            'reason': 'GRACE OF LORD workflow (${wf.stage.label}): ${wf.reviewSummary}',
+          },
+          statusBadge: wf.stage.label,
+        );
+
+      case 'audit_fourthwall_storefront':
+        final url = args['url']?.toString().trim().isNotEmpty == true
+            ? args['url']!.toString().trim()
+            : business.storefrontUrl;
+        if (url.isEmpty) {
+          return const ToolDispatchResult(
+            payload: {
+              'ok': false,
+              'reason': 'Save your HTTPS Fourthwall URL in the Business sheet or pass it in the message.',
+            },
+          );
+        }
+        await business.saveStorefrontUrl(url);
+        final res = await business.runAudit();
+        return ToolDispatchResult(
+          payload: res,
+          statusBadge: res['ok'] == true ? 'Storefront audited' : 'Audit failed',
+        );
+
       case 'detect_muse':
         final res = await bridge.detectMuse();
         return ToolDispatchResult(
@@ -378,6 +516,13 @@ class JarvisToolRegistry {
         final res = await bridge.playMedia(args['query']?.toString() ?? '');
         return ToolDispatchResult(payload: res, statusBadge: res['ok'] == true ? 'Media opened' : null);
 
+      case 'control_media':
+        final res = await bridge.controlMedia(args['action']?.toString() ?? '');
+        return ToolDispatchResult(payload: res, statusBadge: res['ok'] == true ? 'Media updated' : null);
+
+      case 'dial_contact':
+        return _handleDial(args);
+
       case 'resolve_contact':
         return ToolDispatchResult(payload: await bridge.resolveContacts(args['name']?.toString() ?? ''));
 
@@ -389,14 +534,12 @@ class JarvisToolRegistry {
 
       case 'fetch_product_details':
         var url = args['url']?.toString().trim() ?? '';
-        if (url.isEmpty) {
-          url = (await bridge.getSetting('business_storefront_url')) ?? '';
-        }
+        if (url.isEmpty) url = business.storefrontUrl;
         if (url.isEmpty) {
           return const ToolDispatchResult(
             payload: {
               'ok': false,
-              'reason': 'No business storefront URL is saved yet. Save it in Settings or share the HTTPS link.',
+              'reason': 'No storefront URL is saved yet. Save it in Business Workspace or share the HTTPS link.',
             },
           );
         }
@@ -425,6 +568,28 @@ class JarvisToolRegistry {
         return ToolDispatchResult(
           payload: res,
           statusBadge: res['ok'] == true ? 'Opened Canva' : 'Canva unavailable',
+          verifyExportSinceMs: res['ok'] == true ? started : null,
+        );
+
+      case 'open_adobe_express_workflow':
+        final res = await bridge.launchAdobeExpressWorkflow(
+          brief: args['brief']?.toString() ?? '',
+          productImageName: args['product_image_filename']?.toString(),
+        );
+        final started = (res['started_at_ms'] as num?)?.toInt();
+        if (res['ok'] == true && started != null) {
+          await scheduler.createExternalTask(
+            title: 'Adobe Express Export',
+            agent: 'creative_adobe',
+            externalTool: 'Adobe Express',
+            summary: res['reason']?.toString() ?? 'Opened Adobe Express',
+            startedAtMs: started,
+          );
+        }
+        await bridge.insertAuditLog('creative.adobe_express', 'tool_registry', res['status']?.toString() ?? '');
+        return ToolDispatchResult(
+          payload: res,
+          statusBadge: res['ok'] == true ? 'Opened Adobe Express' : 'Adobe Express unavailable',
           verifyExportSinceMs: res['ok'] == true ? started : null,
         );
 
@@ -527,6 +692,37 @@ class JarvisToolRegistry {
     }
   }
 
+  Future<ToolDispatchResult> _handleDial(Map<String, dynamic> args) async {
+    var name = args['contact_name']?.toString().trim() ?? '';
+    var phone = args['phone_number']?.toString().trim() ?? '';
+    if (phone.isEmpty && name.isNotEmpty) {
+      final lookup = await bridge.resolveContacts(name);
+      if (lookup['ok'] != true) {
+        return ToolDispatchResult(payload: lookup, statusBadge: 'Contacts needed');
+      }
+      final matches = (lookup['matches'] as List?)?.whereType<Map>().toList() ?? [];
+      if (matches.isEmpty) {
+        return ToolDispatchResult(payload: {'ok': false, 'reason': 'No contact matched "$name".'});
+      }
+      if (matches.length > 1) {
+        return ToolDispatchResult(
+          payload: {
+            'ok': false,
+            'reason': 'Multiple contacts matched "$name". Ask which one to call.',
+            'matches': matches,
+          },
+        );
+      }
+      name = matches.first['name']?.toString() ?? name;
+      phone = matches.first['phone']?.toString() ?? '';
+    }
+    final res = await bridge.dialContact(phoneNumber: phone, displayName: name);
+    return ToolDispatchResult(
+      payload: res,
+      statusBadge: res['ok'] == true ? 'Dialer opened' : 'Dial failed',
+    );
+  }
+
   Future<ToolDispatchResult> _handleWhatsApp(Map<String, dynamic> args) async {
     var name = args['contact_name']?.toString().trim() ?? '';
     var phone = args['phone_number']?.toString().trim() ?? '';
@@ -563,8 +759,9 @@ class JarvisToolRegistry {
     final autoAuthorized = policy.shouldAutoSendWhatsApp(name);
     if (!autoAuthorized) {
       final taskId = 'task_wa_${DateTime.now().millisecondsSinceEpoch}';
+      final approvalId = 'appr_${DateTime.now().millisecondsSinceEpoch}';
       final approval = ApprovalRequest(
-        id: 'appr_${DateTime.now().millisecondsSinceEpoch}',
+        id: approvalId,
         taskId: taskId,
         title: 'Send WhatsApp to $name',
         description: '"$message"\n($phone)',
@@ -574,6 +771,13 @@ class JarvisToolRegistry {
           'phone_number': phone,
           'message': message,
         },
+      );
+      await bridge.upsertApproval(
+        id: approvalId,
+        taskId: taskId,
+        title: approval.title,
+        reason: message,
+        status: 'PENDING',
       );
       await scheduler.registerWaitingTask(
         id: taskId,

@@ -24,12 +24,13 @@ import java.util.concurrent.Executors
  */
 class MainActivity : FlutterActivity() {
 
-    private val worker = Executors.newFixedThreadPool(4)
+    private val worker = Executors.newFixedThreadPool(5)
     private lateinit var db: JarvisDatabase
     private lateinit var keyStore: SecureKeyStore
     private lateinit var permissions: PermissionStateMachine
     private lateinit var voice: VoiceController
     private lateinit var apps: CreativeAndAppBridge
+    private lateinit var phoneAi: PhoneNativeAiBridge
     private lateinit var aiBridge: AiHttpBridge
 
     private var pendingPermissionResult: MethodChannel.Result? = null
@@ -43,6 +44,7 @@ class MainActivity : FlutterActivity() {
         permissions = PermissionStateMachine(applicationContext)
         voice = VoiceController(applicationContext)
         apps = CreativeAndAppBridge(applicationContext)
+        phoneAi = PhoneNativeAiBridge(applicationContext, db, apps)
         aiBridge = AiHttpBridge(keyStore)
         voice.configure(db.getSetting("speech_locale"), db.getSetting("speech_rate")?.toFloatOrNull())
         voice.initTtsIfNeeded()
@@ -206,6 +208,32 @@ class MainActivity : FlutterActivity() {
                     videoFilename = call.argument<String>("videoFilename"),
                 )
             }
+            "launchAdobeExpressWorkflow" -> runAsync(result) {
+                apps.launchAdobeExpressWorkflow(
+                    brief = call.argument<String>("brief").orEmpty(),
+                    productImageName = call.argument<String>("productImageName"),
+                )
+            }
+            "dialContact" -> runAsync(result) {
+                apps.dialContact(
+                    phoneNumber = call.argument<String>("phoneNumber").orEmpty(),
+                    displayName = call.argument<String>("displayName"),
+                )
+            }
+            "controlMedia" -> runAsync(result) {
+                apps.controlMedia(call.argument<String>("action").orEmpty())
+            }
+            "auditFourthwallStorefront" -> runAsync(result) {
+                apps.auditFourthwallStorefront(call.argument<String>("url").orEmpty())
+            }
+            "discoverAiApps" -> runAsync(result) { phoneAi.discoverAndPersistAiApps() }
+            "sendPromptToPhoneAiApp" -> runAsync(result) {
+                phoneAi.sendPromptAndCaptureResponse(
+                    appKey = call.argument<String>("appKey").orEmpty(),
+                    prompt = call.argument<String>("prompt").orEmpty(),
+                    waitTimeoutMs = call.argument<Number>("timeoutMs")?.toLong() ?: 28_000L,
+                )
+            }
             "scanRecentExports" -> runAsync(result) {
                 apps.scanRecentExports(call.argument<Number>("sinceEpochMs")?.toLong() ?: 0L)
             }
@@ -281,6 +309,47 @@ class MainActivity : FlutterActivity() {
             }
             "listTasks" -> runAsync(result) { db.listTasks(call.argument<Int>("limit") ?: 50) }
             "listNotifications" -> runAsync(result) { db.listNotifications(call.argument<Int>("limit") ?: 30) }
+            "listAppCapabilities" -> runAsync(result) { db.listAppCapabilities() }
+            "upsertOvernightQueue" -> runAsync(result) {
+                db.upsertOvernightQueue(
+                    id = call.argument<String>("id").orEmpty(),
+                    title = call.argument<String>("title").orEmpty(),
+                    objective = call.argument<String>("objective").orEmpty(),
+                    status = call.argument<String>("status") ?: "QUEUED",
+                    checkpointJson = call.argument<String>("checkpointJson") ?: "{}",
+                )
+            }
+            "listOvernightQueues" -> runAsync(result) { db.listOvernightQueues(call.argument<Int>("limit") ?: 30) }
+            "upsertProjectContext" -> runAsync(result) {
+                db.upsertProjectContext(
+                    id = call.argument<String>("id").orEmpty(),
+                    title = call.argument<String>("title").orEmpty(),
+                    summary = call.argument<String>("summary").orEmpty(),
+                    designNotes = call.argument<String>("designNotes").orEmpty(),
+                    lastDecision = call.argument<String>("lastDecision").orEmpty(),
+                    status = call.argument<String>("status") ?: "ACTIVE",
+                )
+            }
+            "listProjectContexts" -> runAsync(result) { db.listProjectContexts() }
+            "upsertWebsiteMonitor" -> runAsync(result) {
+                db.upsertWebsiteMonitor(
+                    id = call.argument<String>("id").orEmpty(),
+                    label = call.argument<String>("label").orEmpty(),
+                    url = call.argument<String>("url").orEmpty(),
+                )
+            }
+            "listWebsiteMonitors" -> runAsync(result) { db.listWebsiteMonitors() }
+            "upsertApproval" -> runAsync(result) {
+                db.upsertApproval(
+                    id = call.argument<String>("id").orEmpty(),
+                    taskId = call.argument<String>("taskId"),
+                    title = call.argument<String>("title").orEmpty(),
+                    reason = call.argument<String>("reason").orEmpty(),
+                    status = call.argument<String>("status") ?: "PENDING",
+                )
+                true
+            }
+            "listResolvedApprovalIds" -> runAsync(result) { db.listResolvedApprovalIds() }
             "insertAuditLog" -> runAsync(result) {
                 db.insertAuditLog(
                     call.argument<String>("action").orEmpty(),

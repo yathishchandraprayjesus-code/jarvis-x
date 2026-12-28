@@ -339,4 +339,165 @@ void main() {
       expect(orchestrator.messages.last.statusBadge, 'Scrolled');
     });
   });
+
+  group('Phone-native AI-to-AI, GRACE OF LORD, Business & ProactiveMonitor', () {
+    test('send_prompt_to_ai_app reports AUTH_OR_CHECK_REQUIRED honestly without fabricating replies', () async {
+      final blocked = await orchestrator.tools.dispatch('send_prompt_to_ai_app', {
+        'app_key': 'muse',
+        'prompt': 'Suggest 3 US/UK organic concepts',
+      });
+      expect(bridge.calls.contains('phoneAi:muse'), isTrue);
+      expect(blocked.statusBadge, 'Sign-in required');
+      expect(blocked.payload['response_text'], isNull);
+
+      bridge.phoneAiResult = {
+        'ok': true,
+        'status': 'RESPONSE_CAPTURED',
+        'response_text': 'Observed real response from Muse screen.',
+        'reason': 'Captured real response from Muse.',
+      };
+      final captured = await orchestrator.tools.dispatch('send_prompt_to_ai_app', {
+        'app_key': 'muse',
+        'prompt': 'Suggest 3 US/UK organic concepts',
+      });
+      expect(captured.statusBadge, 'Response captured');
+      expect(captured.payload['response_text'], 'Observed real response from Muse screen.');
+    });
+
+    test('discover_ai_apps syncs and returns installed capabilities', () async {
+      final res = await orchestrator.tools.dispatch('discover_ai_apps', {});
+      expect(res.payload['ok'], isTrue);
+      expect(res.payload['count'], bridge.storedAiApps.length);
+      expect(res.statusBadge, 'AI apps synced');
+    });
+
+    test('GRACE OF LORD marketing workflow runs 6-stage delegation with strict review gate', () async {
+      await orchestrator.business.saveStorefrontUrl('https://graceoflord.fourthwall.com');
+      expect(bridge.storedWebsiteMonitors.length, 1);
+
+      final wf = await orchestrator.delegation.runGraceOfLordMarketingWorkflow(
+        storefrontUrl: orchestrator.business.storefrontUrl,
+        objective: 'Reach organic US/UK buyers',
+        includeVideo: true,
+      );
+
+      expect(bridge.storedOvernightQueues.length, 1);
+      expect(wf.steps.length, 5);
+      expect(wf.steps.firstWhere((s) => s.id == 'audit').verified, isTrue);
+      expect(wf.steps.firstWhere((s) => s.id == 'discover').verified, isTrue);
+      expect(wf.steps.firstWhere((s) => s.id == 'research').status, 'WAITING_USER');
+      expect(wf.steps.firstWhere((s) => s.id == 'design').verified, isFalse);
+      expect(wf.steps.firstWhere((s) => s.id == 'design').status, 'WAITING_USER');
+      expect(wf.steps.firstWhere((s) => s.id == 'video').verified, isFalse);
+      expect(wf.steps.firstWhere((s) => s.id == 'video').status, 'WAITING_USER');
+      // Must NOT falsely mark completed while real exports/sign-in remain unverified.
+      expect(wf.stage.name, 'working');
+      expect(wf.reviewSummary, contains('2 verified'));
+      expect(wf.reviewSummary, contains('3 awaiting'));
+    });
+
+    test('BusinessWorkspace persists storefront URL, website monitor, and real audit context', () async {
+      await orchestrator.business.saveStorefrontUrl('https://graceoflord.fourthwall.com');
+      final res = await orchestrator.business.runAudit();
+
+      expect(res['ok'], isTrue);
+      expect(bridge.storedWebsiteMonitors.first['url'], 'https://graceoflord.fourthwall.com');
+      final ctx = bridge.storedProjectContexts.firstWhere((p) => p['id'] == 'proj_grace_of_lord');
+      expect(ctx['status'], 'ACTIVE');
+      expect(ctx['summary'], contains('HTTP 200'));
+    });
+
+    test('Adobe Express, safe ACTION_DIAL handoff, and media controls dispatch properly', () async {
+      await orchestrator.submitUserMessage('Create a banner in Adobe Express');
+      expect(bridge.calls.any((c) => c.startsWith('adobe_express:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Opened Adobe Express');
+
+      await orchestrator.submitUserMessage('Call రాము');
+      expect(bridge.calls.contains('resolveContacts:రాము'), isTrue);
+      expect(bridge.calls.contains('dial:+919876543210'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Dialer opened');
+
+      await orchestrator.submitUserMessage('pause music');
+      expect(bridge.calls.contains('media:pause'), isTrue);
+      await orchestrator.submitUserMessage('volume up');
+      expect(bridge.calls.contains('media:volume_up'), isTrue);
+    });
+
+    test('Resolved approval IDs persist across orchestrator reload', () async {
+      await orchestrator.setMessagingPolicy(MessagingPolicy.alwaysAsk);
+      final res = await orchestrator.tools.dispatch('send_whatsapp_message', {
+        'contact_name': 'రాము',
+        'message': 'Test persistence',
+      });
+      final approval = res.approval!;
+      await orchestrator.resolveApproval(approval, approved: true);
+      expect(bridge.storedResolvedApprovalIds.contains(approval.id), isTrue);
+
+      final reloaded = AssistantOrchestrator(bridge: bridge);
+      await reloaded.initialize();
+      final countBefore = bridge.calls.where((c) => c.startsWith('whatsapp:')).length;
+      await reloaded.resolveApproval(approval, approved: true);
+      final countAfter = bridge.calls.where((c) => c.startsWith('whatsapp:')).length;
+      expect(countAfter, countBefore);
+      reloaded.dispose();
+    });
+
+    test('Voice Call mode starts listening and ends cleanly on stop phrase', () async {
+      await orchestrator.toggleVoiceCallMode();
+      expect(orchestrator.voiceCallMode, isTrue);
+      expect(bridge.calls.any((c) => c.startsWith('startListening:')), isTrue);
+
+      await orchestrator.toggleVoiceCallMode();
+      expect(orchestrator.voiceCallMode, isFalse);
+      expect(bridge.calls.contains('cancelListening'), isTrue);
+      expect(bridge.calls.contains('stopSpeaking'), isTrue);
+    });
+
+    test('ProactiveMonitor surfaces failed tasks, stuck tasks, rebind, Telugu TTS, and HTTP monitor alerts', () async {
+      final oldTime = DateTime.now().toUtc().subtract(const Duration(minutes: 45)).toIso8601String();
+      await bridge.upsertTask(
+        const AssistantTask(
+          id: 't_fail',
+          title: 'Broken export',
+          assignedAgent: 'creative_flow',
+          status: TaskStatus.failed,
+          errorMessage: 'Export missing',
+        ),
+      );
+      await bridge.upsertTask(
+        AssistantTask(
+          id: 't_stuck',
+          title: 'Pending Canva',
+          assignedAgent: 'creative_canva',
+          status: TaskStatus.waiting,
+          stepLabel: 'Awaiting export',
+          updatedAt: oldTime,
+        ),
+      );
+      bridge.voiceStatus = const VoiceStatus(
+        micGranted: true,
+        recognizerAvailable: true,
+        ttsReady: true,
+        locale: 'te-IN',
+        ttsTeluguStatus: 'MISSING_DATA',
+      );
+      bridge.storedWebsiteMonitors.add({
+        'id': 'mon_1',
+        'label': 'Storefront',
+        'url': 'https://graceoflord.fourthwall.com',
+        'last_status': 503,
+      });
+
+      await orchestrator.scheduler.loadPersisted();
+      await orchestrator.refreshStatus();
+
+      final ids = orchestrator.alerts.map((a) => a.id).toSet();
+      expect(ids, contains('failed_tasks'));
+      expect(ids, contains('stuck_t_stuck'));
+      expect(ids, contains('perm_rebind_accessibility'));
+      expect(ids, contains('telugu_tts'));
+      expect(ids, contains('mon_mon_1'));
+      expect(ids, contains('no_ai_key'));
+    });
+  });
 }

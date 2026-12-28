@@ -1,11 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/delegation_engine.dart';
 import '../core/models.dart';
 import '../core/orchestrator.dart';
 import 'jarvis_theme.dart';
 
-/// Compact live multitasking sheet showing concurrent tasks with pause,
-/// resume, cancel, resource lock badge, and verification status.
+/// Compact live multitasking sheet displaying delegated AI-to-AI workflow stages
+/// (Planning, Delegating, Working, Reviewing, Completed, Failed) and individual tasks.
 class TasksSheet extends StatelessWidget {
   const TasksSheet({super.key, required this.orchestrator});
 
@@ -17,6 +18,7 @@ class TasksSheet extends StatelessWidget {
       listenable: orchestrator,
       builder: (context, _) {
         final tasks = orchestrator.scheduler.tasks;
+        final workflows = orchestrator.delegation.workflows;
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
@@ -55,13 +57,13 @@ class TasksSheet extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                if (tasks.isEmpty)
+                const SizedBox(height: 14),
+                if (tasks.isEmpty && workflows.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 32),
                     child: Center(
                       child: Text(
-                        'No tasks yet. Background and external app workflows appear here.',
+                        'No tasks yet. Background, AI-to-AI, and external app workflows appear here.',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: JarvisTheme.textSecondary, fontSize: 14),
                       ),
@@ -70,16 +72,45 @@ class TasksSheet extends StatelessWidget {
                 else
                   ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(context).height * 0.55,
+                      maxHeight: MediaQuery.sizeOf(context).height * 0.62,
                     ),
-                    child: ListView.separated(
+                    child: ListView(
                       shrinkWrap: true,
-                      itemCount: tasks.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 10),
-                      itemBuilder: (context, idx) => _TaskCard(
-                        task: tasks[idx],
-                        orchestrator: orchestrator,
-                      ),
+                      children: [
+                        if (workflows.isNotEmpty) ...[
+                          const Text(
+                            'Workflows',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final wf in workflows)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _WorkflowCard(workflow: wf),
+                            ),
+                          const SizedBox(height: 8),
+                        ],
+                        if (tasks.isNotEmpty) ...[
+                          const Text(
+                            'Device Tasks',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final t in tasks)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _TaskCard(task: t, orchestrator: orchestrator),
+                            ),
+                        ],
+                      ],
                     ),
                   ),
               ],
@@ -87,6 +118,89 @@ class TasksSheet extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _WorkflowCard extends StatelessWidget {
+  const _WorkflowCard({required this.workflow});
+
+  final DelegatedWorkflow workflow;
+
+  @override
+  Widget build(BuildContext context) {
+    final stageColor = switch (workflow.stage) {
+      DelegationStage.completed => JarvisTheme.accent,
+      DelegationStage.failed => JarvisTheme.danger,
+      DelegationStage.reviewing => JarvisTheme.thinking,
+      _ => JarvisTheme.warning,
+    };
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: JarvisTheme.surfaceRaised,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: JarvisTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  workflow.title,
+                  style: const TextStyle(color: JarvisTheme.textPrimary, fontSize: 15, fontWeight: FontWeight.w500),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: stageColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  workflow.stage.label,
+                  style: TextStyle(color: stageColor, fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          if (workflow.reviewSummary.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(workflow.reviewSummary, style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12)),
+          ],
+          const SizedBox(height: 8),
+          for (final step in workflow.steps)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    step.verified
+                        ? Icons.check_circle_rounded
+                        : (step.status == 'FAILED' ? Icons.error_outline_rounded : Icons.schedule_rounded),
+                    size: 14,
+                    color: step.verified
+                        ? JarvisTheme.accent
+                        : (step.status == 'FAILED' ? JarvisTheme.danger : JarvisTheme.warning),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${step.title}${step.outputSummary.isNotEmpty ? ' — ${step.outputSummary}' : ''}',
+                      style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

@@ -46,3 +46,18 @@ Because this rebuild was created and verified on a remote Linux VM without an at
 ## 7. Multitasking & Security
 - [ ] Run two independent tasks concurrently (e.g., product fetch + external workflow waiting) — verify Tasks sheet shows live progress, pause, resume, and cancel.
 - [ ] Confirm Settings **never** displays the stored Gemini API key characters (only `Connected (key hidden in Keystore)`).
+
+## 8. Phone-Native AI-to-AI, GRACE OF LORD & Voice Call Mode
+- [ ] Open Settings -> **Connected AI & Creative Apps**: verify discovered status for Muse, ChatGPT, Claude, Perplexity, Copilot, Gemini, Canva, CapCut, Adobe Express, and Google Flow matches apps actually installed.
+- [ ] Test `send_prompt_to_ai_app` (with Accessibility bound) against a real installed AI app (e.g. ChatGPT / Claude / Muse): verify JARVIS enters the prompt, submits it, captures **only** the real response text shown on screen, and stops cleanly with `Sign-in required` on login/CAPTCHA/payment screens.
+- [ ] Open the Storefront icon (**GRACE OF LORD** Business sheet), save your real HTTPS Fourthwall URL, and tap **Save & Audit**: confirm real sampled product data & presentation issues appear (never invented orders/sales/traffic).
+- [ ] Tap **Run Marketing** (and **+ Video Flow**): confirm Tasks -> **Workflows** displays the persisted multi-step stages (`Planning` -> `Delegating` -> `Working` -> `Reviewing`) and does **not** falsely report `Completed` while Canva/Flow exports or Muse sign-in remain pending.
+- [ ] Request an **Adobe Express** banner — verify real Adobe Express opens with brief/photo (or reports unavailable honestly when uninstalled).
+- [ ] Test `Call <contact>` (English/Telugu): confirm Android dialer opens via `ACTION_DIAL` (never auto-places calls without your tap).
+- [ ] Test media controls (`pause music`, `resume music`, `next song`, `volume up`, `volume down`) while YouTube Music or Spotify plays.
+- [ ] Test continuous **Voice Call mode** (phone icon next to input bar): confirm mic auto-rearms ~260ms after TTS ends and saying `"stop"` / `"bye"` / `"end call"` / `"ఆపు"` exits cleanly.
+- [ ] Approve or cancel a WhatsApp card, force-close and reopen JARVIS X — confirm the resolved approval ID remains locked and cannot double-send.
+
+## 9. Windows PC Companion (Separate Windows Test)
+- [ ] Run `pc_companion/jarvis_pc_agent.py` on Windows with `JARVIS_PC_TOKEN` set, verify authenticated `127.0.0.1:8787` requests (`ping`, `capabilities`, `open_url`, `open_app`) work, and test optional `pywinauto` UI actions if needed.
+

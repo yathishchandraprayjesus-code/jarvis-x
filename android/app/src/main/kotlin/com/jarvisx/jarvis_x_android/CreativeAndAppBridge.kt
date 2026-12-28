@@ -53,7 +53,7 @@ class CreativeAndAppBridge(private val context: Context) {
         }.getOrDefault(emptyList())
         return resolveInfos.mapNotNull { ri ->
             val ai = ri.activityInfo ?: return@mapNotNull null
-            val label = runCatching { ri.loadLabel(appContext.packageManager)?.toString() }.getOrNull().orEmpty()
+            val label = runCatching { ri.loadLabel(appContext.packageManager).toString() }.getOrNull().orEmpty()
             Triple(label, ai.packageName, ai.name)
         }
     }
@@ -64,6 +64,7 @@ class CreativeAndAppBridge(private val context: Context) {
             "whatsapp_business" to isPackageInstalled("com.whatsapp.w4b"),
             "canva" to (findInstalledPackage("canva") != null),
             "capcut" to (findInstalledPackage("capcut") != null),
+            "adobe_express" to (findInstalledPackage("adobe express") != null || isPackageInstalled("com.adobe.spark.post")),
             "chrome" to isPackageInstalled("com.android.chrome"),
             "youtube" to isPackageInstalled("com.google.android.youtube"),
             "instagram" to isPackageInstalled("com.instagram.android"),
@@ -684,19 +685,21 @@ class CreativeAndAppBridge(private val context: Context) {
                 if (productObj.optString("description").isNotBlank()) {
                     description = decodeEntities(productObj.optString("description"))
                 }
-                val imgField = productObj.opt("image")
+                val imgField: Any? = productObj.opt("image")
                 val rawImg = when (imgField) {
                     is String -> imgField
                     is JSONArray -> imgField.optString(0)
                     is JSONObject -> imgField.optString("url")
+                    null -> ""
                     else -> ""
                 }
                 val resolved = resolveUrl(baseUri, rawImg)
                 if (resolved.startsWith("https://")) imageUrl = resolved
-                val offers = productObj.opt("offers")
+                val offers: Any? = productObj.opt("offers")
                 val offerObj = when (offers) {
                     is JSONObject -> offers
                     is JSONArray -> offers.optJSONObject(0)
+                    null -> null
                     else -> null
                 }
                 if (offerObj != null) {
@@ -806,6 +809,211 @@ class CreativeAndAppBridge(private val context: Context) {
             RegexOption.IGNORE_CASE,
         )
         return (p1.find(html) ?: p2.find(html))?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    /** Launches real Adobe Express app with brief & optional real product image. Never substitutes internal generator. */
+    fun launchAdobeExpressWorkflow(brief: String, productImageName: String?): Map<String, Any?> {
+        val pkg = if (isPackageInstalled("com.adobe.spark.post")) {
+            "com.adobe.spark.post"
+        } else {
+            findInstalledPackage("adobe express")
+        }
+        if (pkg == null) {
+            return mapOf(
+                "ok" to false,
+                "status" to "APP_NOT_INSTALLED",
+                "reason" to "Adobe Express is not installed on this device. Install Adobe Express to continue there — JARVIS X will not substitute an internal generator.",
+            )
+        }
+        stageClipboard("JARVIS X Adobe Express Brief", brief)
+        val imgFile = resolveWorkspaceImage(productImageName)
+        val intent = if (imgFile != null) {
+            val uri = FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                imgFile,
+            )
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/*"
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, brief)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            appContext.packageManager.getLaunchIntentForPackage(pkg)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ?: return mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "Could not launch Adobe Express.")
+        }
+        val started = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        return if (started) {
+            mapOf(
+                "ok" to true,
+                "status" to "OPENED_EXTERNAL_AWAITING_EXPORT",
+                "started_at_ms" to System.currentTimeMillis(),
+                "used_real_product_image" to (imgFile != null),
+                "product_image_filename" to imgFile?.name,
+                "reason" to "Opened Adobe Express with brief on clipboard${if (imgFile != null) " and real product photo (${imgFile.name})" else ""}. Export when ready, then tap Verify Export.",
+            )
+        } else {
+            mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "Adobe Express could not be opened on this device.")
+        }
+    }
+
+    /** Safe dialer handoff (uses ACTION_DIAL — no dangerous CALL_PHONE permission needed). */
+    fun dialContact(phoneNumber: String, displayName: String?): Map<String, Any?> {
+        val cleaned = phoneNumber.replace(Regex("[^0-9+*#]"), "")
+        if (cleaned.count { it.isDigit() } < 3) {
+            return mapOf("ok" to false, "reason" to "Valid phone number is required to open the dialer.")
+        }
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        return mapOf(
+            "ok" to ok,
+            "status" to if (ok) "DIALER_OPENED" else "DIAL_FAILED",
+            "reason" to if (ok) {
+                "Opened phone dialer for ${displayName?.ifBlank { cleaned } ?: cleaned}. Tap Call to place the call."
+            } else {
+                "Could not open the phone dialer."
+            },
+        )
+    }
+
+    /** Dispatches standard media playback / volume commands without extra permissions. */
+    fun controlMedia(action: String): Map<String, Any?> {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            ?: return mapOf("ok" to false, "reason" to "AudioManager unavailable.")
+        val normalized = action.trim().lowercase(Locale.ROOT)
+        return when (normalized) {
+            "volume_up" -> {
+                am.adjustStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.ADJUST_RAISE,
+                    android.media.AudioManager.FLAG_SHOW_UI,
+                )
+                mapOf("ok" to true, "action" to normalized, "reason" to "Increased media volume.")
+            }
+            "volume_down" -> {
+                am.adjustStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.ADJUST_LOWER,
+                    android.media.AudioManager.FLAG_SHOW_UI,
+                )
+                mapOf("ok" to true, "action" to normalized, "reason" to "Lowered media volume.")
+            }
+            "mute" -> {
+                am.adjustStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.ADJUST_TOGGLE_MUTE,
+                    android.media.AudioManager.FLAG_SHOW_UI,
+                )
+                mapOf("ok" to true, "action" to normalized, "reason" to "Toggled media mute.")
+            }
+            else -> {
+                val keyCode = when (normalized) {
+                    "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+                    "play", "resume" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+                    "toggle", "play_pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    "next", "skip" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+                    "previous", "prev" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    else -> return mapOf("ok" to false, "reason" to "Unsupported media action: $action")
+                }
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+                mapOf("ok" to true, "action" to normalized, "reason" to "Sent media control: $normalized.")
+            }
+        }
+    }
+
+    /** Audits a real HTTPS storefront (Fourthwall/Shopify/etc.) without inventing orders, sales, or traffic. */
+    fun auditFourthwallStorefront(rawUrl: String): Map<String, Any?> {
+        val cleanUrl = rawUrl.trim()
+        if (!cleanUrl.startsWith("https://")) {
+            return mapOf("ok" to false, "reason" to "Provide an HTTPS storefront URL (e.g. https://graceoflord.fourthwall.com).")
+        }
+        return runCatching {
+            val baseUri = Uri.parse(cleanUrl)
+            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS-X/1.1")
+            }
+            val code = conn.responseCode
+            val html = if (code in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText().take(300_000) }
+            } else {
+                ""
+            }
+            conn.disconnect()
+            if (code !in 200..299) {
+                return mapOf(
+                    "ok" to false,
+                    "http_status" to code,
+                    "reason" to "Storefront returned HTTP $code.",
+                )
+            }
+            val siteTitle = decodeEntities(
+                extractMeta(html, "og:title")
+                    ?: Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        .find(html)?.groupValues?.getOrNull(1)?.trim()
+                    ?: ""
+            )
+            val metaDesc = decodeEntities(extractMeta(html, "og:description") ?: extractMeta(html, "description") ?: "")
+            val ogImage = resolveUrl(baseUri, decodeEntities(extractMeta(html, "og:image") ?: ""))
+
+            val productHrefRegex = Regex("""href=["']((?:https?://[^"']+)?/(?:products|collections)/[^"'?#]+)["']""", RegexOption.IGNORE_CASE)
+            val productLinks = LinkedHashSet<String>()
+            for (m in productHrefRegex.findAll(html)) {
+                val resolved = resolveUrl(baseUri, m.groupValues[1])
+                if (resolved.startsWith("https://")) productLinks.add(resolved)
+                if (productLinks.size >= 8) break
+            }
+
+            val issues = mutableListOf<String>()
+            if (siteTitle.isBlank()) issues.add("Missing storefront title / og:title")
+            if (metaDesc.isBlank()) issues.add("Missing storefront description / og:description")
+            if (ogImage.isBlank()) issues.add("Missing storefront social preview image (og:image)")
+            if (productLinks.isEmpty()) issues.add("No /products/ links detected in initial HTML (may be client-rendered)")
+
+            val sampledProducts = mutableListOf<Map<String, Any?>>()
+            for (link in productLinks.take(3)) {
+                val info = fetchProductFromUrl(link)
+                if (info["ok"] == true) {
+                    val prodIssues = mutableListOf<String>()
+                    if ((info["price"] as? String).isNullOrBlank()) prodIssues.add("missing price")
+                    if ((info["description"] as? String).isNullOrBlank()) prodIssues.add("missing description")
+                    if ((info["local_image_filename"] as? String).isNullOrBlank()) prodIssues.add("missing downloadable image")
+                    sampledProducts.add(
+                        mapOf(
+                            "url" to link,
+                            "title" to info["title"],
+                            "price" to info["price"],
+                            "currency" to info["currency"],
+                            "local_image_filename" to info["local_image_filename"],
+                            "issues" to prodIssues,
+                        )
+                    )
+                }
+            }
+
+            mapOf(
+                "ok" to true,
+                "url" to cleanUrl,
+                "http_status" to code,
+                "site_title" to siteTitle,
+                "product_links_found" to productLinks.size,
+                "sampled_products" to sampledProducts,
+                "issues" to issues,
+                "analytics_note" to "Public storefront inspection only — live orders, revenue, and traffic require authenticated Fourthwall dashboard access.",
+                "reason" to "Audited $cleanUrl (HTTP $code): ${productLinks.size} product link(s) found, ${sampledProducts.size} sampled, ${issues.size} presentation issue(s).",
+            )
+        }.getOrElse { err ->
+            mapOf("ok" to false, "reason" to "Storefront audit failed: ${err.message ?: "network error"}")
+        }
     }
 
     private fun stageClipboard(label: String, text: String) {

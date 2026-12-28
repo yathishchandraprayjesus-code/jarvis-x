@@ -37,5 +37,40 @@ void main() {
       ).first,
     );
     expect(find.text('Auto-run routine commands'), findsOneWidget);
+    expect(find.text('Connected AI & Creative Apps'), findsOneWidget);
+    expect(find.text('Muse • Ready'), findsOneWidget);
+
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
+
+    // Open GRACE OF LORD Business workspace sheet.
+    await tester.tap(find.byIcon(Icons.storefront_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('GRACE OF LORD'), findsOneWidget);
+    expect(find.text('Save & Audit'), findsOneWidget);
+    expect(find.text('Run Marketing'), findsOneWidget);
+  });
+
+  testWidgets('TasksSheet renders persisted delegated workflows honestly', (tester) async {
+    final bridge = FakeJarvisBridge();
+    addTearDown(bridge.dispose);
+    bridge.storedOvernightQueues.add({
+      'id': 'wf_1',
+      'title': 'GRACE OF LORD Marketing',
+      'objective': 'Organic US/UK campaign',
+      'status': 'WORKING',
+      'checkpoint_json':
+          '{"stage":"working","review_summary":"2 verified, 1 awaiting","steps":[{"id":"audit","title":"Inspect storefront","target_tool":"audit","status":"VERIFIED","output_summary":"HTTP 200","verified":true}]}',
+    });
+
+    await tester.pumpWidget(JarvisXApp(bridgeOverride: bridge));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.layers_outlined));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Workflows'), findsOneWidget);
+    expect(find.text('GRACE OF LORD Marketing'), findsOneWidget);
+    expect(find.text('Working'), findsOneWidget);
   });
 }

@@ -124,7 +124,12 @@ class JarvisAccessibilityService : AccessibilityService() {
                             "editable" to node.isEditable,
                             "scrollable" to node.isScrollable,
                             "enabled" to node.isEnabled,
-                            "checked" to node.isChecked,
+                            "checked" to if (Build.VERSION.SDK_INT >= 36) {
+                                node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
+                            } else {
+                                @Suppress("DEPRECATION")
+                                node.isChecked
+                            },
                             "focused" to node.isFocused,
                             "center_x" to bounds.centerX(),
                             "center_y" to bounds.centerY(),

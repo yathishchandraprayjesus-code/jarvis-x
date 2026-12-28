@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
 import '../core/orchestrator.dart';
+import 'business_sheet.dart';
 import 'jarvis_theme.dart';
 import 'settings_sheet.dart';
 import 'tasks_sheet.dart';
@@ -55,6 +56,14 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openBusiness() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => BusinessSheet(orchestrator: widget.orchestrator),
+    );
+  }
+
   void _openSettings() {
     showModalBottomSheet<void>(
       context: context,
@@ -81,6 +90,9 @@ class _HomeScreenState extends State<HomeScreen> {
             _scrollToBottom();
           }
           final activeTasks = o.scheduler.activeTasks;
+          final urgentAlert = o.alerts
+              .where((a) => a.severity == 'error' || a.severity == 'warning')
+              .firstOrNull;
 
           return Scaffold(
             body: SafeArea(
@@ -88,11 +100,49 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   _HeaderBar(
                     vision: o.vision,
-                    activeTaskCount: activeTasks.length,
+                    activeTaskCount: activeTasks.length + o.delegation.workflows.where((w) => w.stage.name == 'working').length,
                     onToggleVision: o.toggleScreenVision,
                     onOpenTasks: _openTasks,
+                    onOpenBusiness: _openBusiness,
                     onOpenSettings: _openSettings,
                   ),
+                  if (urgentAlert != null)
+                    GestureDetector(
+                      onTap: _openSettings,
+                      child: Container(
+                        margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: JarvisTheme.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: (urgentAlert.severity == 'error'
+                                    ? JarvisTheme.danger
+                                    : JarvisTheme.warning)
+                                .withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 15,
+                              color: urgentAlert.severity == 'error'
+                                  ? JarvisTheme.danger
+                                  : JarvisTheme.warning,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${urgentAlert.title} — ${urgentAlert.suggestedFix}',
+                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (activeTasks.isNotEmpty)
                     _LiveTaskStrip(
                       task: activeTasks.first,
@@ -164,9 +214,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   _InputBar(
                     controller: _textController,
                     voice: o.voice,
+                    voiceCallMode: o.voiceCallMode,
                     busy: o.isBusy,
                     onSend: _sendText,
                     onMicTap: o.handleMicButtonTap,
+                    onToggleVoiceCall: o.toggleVoiceCallMode,
                   ),
                 ],
               ),
@@ -184,6 +236,7 @@ class _HeaderBar extends StatelessWidget {
     required this.activeTaskCount,
     required this.onToggleVision,
     required this.onOpenTasks,
+    required this.onOpenBusiness,
     required this.onOpenSettings,
   });
 
@@ -191,12 +244,13 @@ class _HeaderBar extends StatelessWidget {
   final int activeTaskCount;
   final VoidCallback onToggleVision;
   final VoidCallback onOpenTasks;
+  final VoidCallback onOpenBusiness;
   final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 12, 8),
+      padding: const EdgeInsets.fromLTRB(20, 10, 8, 8),
       child: Row(
         children: [
           const Text(
@@ -215,7 +269,7 @@ class _HeaderBar extends StatelessWidget {
             active: vision.active,
             onTap: onToggleVision,
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           _StatusPill(
             icon: Icons.layers_outlined,
             label: activeTaskCount > 0 ? '$activeTaskCount' : 'Tasks',
@@ -223,8 +277,13 @@ class _HeaderBar extends StatelessWidget {
             onTap: onOpenTasks,
           ),
           IconButton(
+            onPressed: onOpenBusiness,
+            icon: const Icon(Icons.storefront_outlined, color: JarvisTheme.textSecondary, size: 21),
+            tooltip: 'GRACE OF LORD Workspace',
+          ),
+          IconButton(
             onPressed: onOpenSettings,
-            icon: const Icon(Icons.tune_rounded, color: JarvisTheme.textSecondary, size: 22),
+            icon: const Icon(Icons.tune_rounded, color: JarvisTheme.textSecondary, size: 21),
             tooltip: 'Settings & Permissions',
           ),
         ],
@@ -478,21 +537,25 @@ class _InputBar extends StatelessWidget {
   const _InputBar({
     required this.controller,
     required this.voice,
+    required this.voiceCallMode,
     required this.busy,
     required this.onSend,
     required this.onMicTap,
+    required this.onToggleVoiceCall,
   });
 
   final TextEditingController controller;
   final VoiceStatus voice;
+  final bool voiceCallMode;
   final bool busy;
   final VoidCallback onSend;
   final VoidCallback onMicTap;
+  final VoidCallback onToggleVoiceCall;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 8, 10, 12),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 12),
       decoration: const BoxDecoration(
         color: JarvisTheme.bg,
         border: Border(top: BorderSide(color: JarvisTheme.border, width: 0.7)),
@@ -500,6 +563,15 @@ class _InputBar extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
+          IconButton(
+            onPressed: onToggleVoiceCall,
+            icon: Icon(
+              voiceCallMode ? Icons.call_end_rounded : Icons.call_outlined,
+              size: 20,
+              color: voiceCallMode ? JarvisTheme.danger : JarvisTheme.textSecondary,
+            ),
+            tooltip: voiceCallMode ? 'End voice call' : 'Continuous voice call',
+          ),
           Expanded(
             child: TextField(
               controller: controller,
@@ -509,9 +581,11 @@ class _InputBar extends StatelessWidget {
               onSubmitted: (_) => onSend(),
               style: const TextStyle(color: JarvisTheme.textPrimary, fontSize: 15),
               decoration: InputDecoration(
-                hintText: voice.phase == VoicePhase.listening
-                    ? 'Listening (${voice.locale})...'
-                    : 'Message in English or తెలుగు',
+                hintText: voiceCallMode
+                    ? 'Voice call active — say "stop" to end'
+                    : (voice.phase == VoicePhase.listening
+                        ? 'Listening (${voice.locale})...'
+                        : 'Message in English or తెలుగు'),
                 suffixIcon: IconButton(
                   onPressed: busy ? null : onSend,
                   icon: const Icon(Icons.arrow_upward_rounded, size: 20),

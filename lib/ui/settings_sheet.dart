@@ -190,6 +190,32 @@ class _SettingsSheetState extends State<SettingsSheet> {
                         ),
                       )),
                   const SizedBox(height: 16),
+                  _sectionLabel('Connected AI & Creative Apps'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: o.aiApps.isEmpty
+                        ? const Text(
+                            'Tap refresh to scan installed AI and creative apps.',
+                            style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                          )
+                        : Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final app in o.aiApps)
+                                Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(
+                                    '${app['display_name']} • ${app['status'] == 'INSTALLED' ? 'Ready' : (app['status'] == 'WEB_VIA_CHROME' ? 'Chrome' : (app['status'] == 'WEB_FALLBACK_ONLY' ? 'Web' : 'Missing'))}',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                            ],
+                          ),
+                  ),
+                  const SizedBox(height: 16),
                   _sectionLabel('Authorization Policy'),
                   const SizedBox(height: 8),
                   Container(

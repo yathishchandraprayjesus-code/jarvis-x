@@ -42,6 +42,9 @@ class FakeJarvisBridge implements JarvisBridge {
 
   bool canvaInstalled = true;
   bool capCutInstalled = true;
+  bool adobeExpressInstalled = true;
+  bool? lastAttachScreenFrame;
+  bool museInstalled = false;
   Map<String, dynamic> Function(String name, String contentsJson)? aiHandler;
   Map<String, dynamic> contactsResult = {
     'ok': true,
@@ -52,6 +55,38 @@ class FakeJarvisBridge implements JarvisBridge {
   };
   bool whatsappSentVerified = true;
   int lastExportCount = 0;
+
+  Map<String, dynamic> phoneAiResult = {
+    'ok': false,
+    'status': 'AUTH_OR_CHECK_REQUIRED',
+    'reason': 'Sign-in screen detected in Muse. Sign in manually first.',
+  };
+  Map<String, dynamic> storefrontAuditResult = {
+    'ok': true,
+    'url': 'https://graceoflord.fourthwall.com',
+    'sampled_products': [
+      {
+        'title': 'Faith Hoodie',
+        'price': '45.00',
+        'currency': 'USD',
+        'local_image_filename': 'product_faith.jpg',
+      },
+    ],
+    'issues': ['Homepage meta description is short.'],
+    'reason': 'Audited storefront (HTTP 200), sampled 1 real product.',
+  };
+
+  final List<Map<String, dynamic>> storedAiApps = [
+    {'app_key': 'muse', 'display_name': 'Muse', 'installed': true, 'status': 'INSTALLED'},
+    {'app_key': 'canva', 'display_name': 'Canva', 'installed': true, 'status': 'INSTALLED'},
+    {'app_key': 'adobe_express', 'display_name': 'Adobe Express', 'installed': true, 'status': 'INSTALLED'},
+    {'app_key': 'google_flow', 'display_name': 'Google Flow', 'installed': false, 'status': 'WEB_VIA_CHROME'},
+  ];
+  final List<Map<String, dynamic>> storedOvernightQueues = [];
+  final List<Map<String, dynamic>> storedProjectContexts = [];
+  final List<Map<String, dynamic>> storedWebsiteMonitors = [];
+  final List<Map<String, dynamic>> storedApprovals = [];
+  final Set<String> storedResolvedApprovalIds = {};
 
   @override
   Stream<Map<String, dynamic>> get events => eventController.stream;
@@ -156,9 +191,6 @@ class FakeJarvisBridge implements JarvisBridge {
   @override
   Future<Map<String, dynamic>> navigateGlobal(String action) async =>
       {'ok': true, 'action': action};
-
-  bool museInstalled = false;
-  bool? lastAttachScreenFrame;
 
   @override
   Future<Map<String, bool>> discoverInstalledApps() async => {
@@ -397,6 +429,161 @@ class FakeJarvisBridge implements JarvisBridge {
 
   @override
   Future<List<Map<String, dynamic>>> listNotifications({int limit = 30}) async => [];
+
+  @override
+  Future<Map<String, dynamic>> launchAdobeExpressWorkflow({
+    required String brief,
+    String? productImageName,
+  }) async {
+    calls.add('adobe_express:$brief');
+    if (!adobeExpressInstalled) {
+      return {
+        'ok': false,
+        'status': 'APP_NOT_INSTALLED',
+        'reason': 'Adobe Express is not installed — JARVIS X will not substitute an internal generator.',
+      };
+    }
+    return {
+      'ok': true,
+      'status': 'OPENED_EXTERNAL_AWAITING_EXPORT',
+      'started_at_ms': 1700000003000,
+      'reason': 'Opened Adobe Express with your brief copied to clipboard.',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> dialContact({
+    required String phoneNumber,
+    String? displayName,
+  }) async {
+    calls.add('dial:$phoneNumber');
+    return {
+      'ok': true,
+      'status': 'DIALER_OPENED',
+      'reason': 'Opened dialer for ${displayName ?? phoneNumber}.',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> controlMedia(String action) async {
+    calls.add('media:$action');
+    return {'ok': true, 'status': 'MEDIA_CONTROL_SENT', 'reason': 'Sent media action "$action".'};
+  }
+
+  @override
+  Future<Map<String, dynamic>> auditFourthwallStorefront(String url) async {
+    calls.add('audit:$url');
+    return Map<String, dynamic>.from(storefrontAuditResult);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> discoverAiApps() async =>
+      storedAiApps.map((m) => Map<String, dynamic>.from(m)).toList();
+
+  @override
+  Future<Map<String, dynamic>> sendPromptToPhoneAiApp({
+    required String appKey,
+    required String prompt,
+    int timeoutMs = 28000,
+  }) async {
+    calls.add('phoneAi:$appKey');
+    return Map<String, dynamic>.from(phoneAiResult);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listAppCapabilities() async =>
+      storedAiApps.map((m) => Map<String, dynamic>.from(m)).toList();
+
+  @override
+  Future<String> upsertOvernightQueue({
+    required String id,
+    required String title,
+    required String objective,
+    required String status,
+    required String checkpointJson,
+  }) async {
+    storedOvernightQueues.removeWhere((q) => q['id'] == id);
+    storedOvernightQueues.insert(0, {
+      'id': id,
+      'title': title,
+      'objective': objective,
+      'status': status,
+      'checkpoint_json': checkpointJson,
+    });
+    return id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listOvernightQueues({int limit = 30}) async =>
+      storedOvernightQueues.take(limit).map((m) => Map<String, dynamic>.from(m)).toList();
+
+  @override
+  Future<String> upsertProjectContext({
+    required String id,
+    required String title,
+    required String summary,
+    required String designNotes,
+    required String lastDecision,
+    String status = 'ACTIVE',
+  }) async {
+    storedProjectContexts.removeWhere((p) => p['id'] == id);
+    storedProjectContexts.insert(0, {
+      'id': id,
+      'title': title,
+      'summary': summary,
+      'design_notes': designNotes,
+      'last_decision': lastDecision,
+      'status': status,
+    });
+    return id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listProjectContexts() async =>
+      storedProjectContexts.map((m) => Map<String, dynamic>.from(m)).toList();
+
+  @override
+  Future<String> upsertWebsiteMonitor({
+    required String id,
+    required String label,
+    required String url,
+  }) async {
+    storedWebsiteMonitors.removeWhere((m) => m['id'] == id);
+    storedWebsiteMonitors.insert(0, {
+      'id': id,
+      'label': label,
+      'url': url,
+    });
+    return id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listWebsiteMonitors() async =>
+      storedWebsiteMonitors.map((m) => Map<String, dynamic>.from(m)).toList();
+
+  @override
+  Future<void> upsertApproval({
+    required String id,
+    String? taskId,
+    required String title,
+    required String reason,
+    required String status,
+  }) async {
+    storedApprovals.removeWhere((a) => a['id'] == id);
+    storedApprovals.add({
+      'id': id,
+      'task_id': taskId,
+      'title': title,
+      'reason': reason,
+      'status': status,
+    });
+    if (status == 'APPROVED' || status == 'CANCELLED') {
+      storedResolvedApprovalIds.add(id);
+    }
+  }
+
+  @override
+  Future<List<String>> listResolvedApprovalIds() async => storedResolvedApprovalIds.toList();
 
   @override
   Future<void> insertAuditLog(String action, String actor, String detail) async {
