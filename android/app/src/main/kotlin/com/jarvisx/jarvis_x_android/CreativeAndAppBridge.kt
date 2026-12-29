@@ -146,6 +146,12 @@ class CreativeAndAppBridge(private val context: Context) {
             key.contains("whatsapp") || key.contains("వాట్సాప్") -> listOf("com.whatsapp", "com.whatsapp.w4b")
             key.contains("canva") || key.contains("కాన్వా") -> listOf("com.canva.editor")
             key.contains("capcut") || key.contains("క్యాప్") -> listOf("com.lemon.lvoverseas")
+            key.contains("adobe express") || key.contains("adobe") -> listOf("com.adobe.spark.post")
+            key.contains("chatgpt") -> listOf("com.openai.chatgpt")
+            key.contains("claude") -> listOf("com.anthropic.claude")
+            key.contains("perplexity") -> listOf("ai.perplexity.app.android")
+            key.contains("copilot") -> listOf("com.microsoft.copilot")
+            key.contains("gemini") -> listOf("com.google.android.apps.bard")
             key.contains("chrome") || key.contains("క్రోమ్") -> listOf("com.android.chrome")
             key.contains("youtube") || key.contains("యూట్యూబ్") -> listOf("com.google.android.youtube")
             key.contains("instagram") || key.contains("ఇన్‌స్టా") -> listOf("com.instagram.android")
@@ -1014,6 +1020,88 @@ class CreativeAndAppBridge(private val context: Context) {
         }.getOrElse { err ->
             mapOf("ok" to false, "reason" to "Storefront audit failed: ${err.message ?: "network error"}")
         }
+    }
+
+    /**
+     * Calls the authenticated Windows PC Companion from native Kotlin so the
+     * pairing token remains encrypted inside Android Keystore and never crosses Dart.
+     *
+     * Allows https:// endpoints everywhere and http:// strictly on loopback/private LAN hosts.
+     */
+    fun performPcRequest(
+        baseUrl: String,
+        action: String,
+        argsJson: String,
+        keyStore: SecureKeyStore,
+    ): Map<String, Any?> {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) {
+            return mapOf("ok" to false, "status" to "PC_NOT_CONFIGURED", "reason" to "Set your Windows PC Companion URL in Settings first.")
+        }
+        val uri = runCatching { Uri.parse(cleanBase) }.getOrNull()
+            ?: return mapOf("ok" to false, "reason" to "Invalid PC Companion URL.")
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val isPrivateHost = host == "127.0.0.1" || host == "localhost" ||
+            host.startsWith("10.") || host.startsWith("192.168.") ||
+            Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(host)
+        if (scheme != "https" && !(scheme == "http" && isPrivateHost)) {
+            return mapOf(
+                "ok" to false,
+                "status" to "INSECURE_URL_BLOCKED",
+                "reason" to "Use https:// (or local LAN/localhost http:// via VPN/Tailscale) for the PC Companion.",
+            )
+        }
+        val token = keyStore.getApiKeyInternal(SecureKeyStore.SLOT_PC_COMPANION)
+        if (token.isNullOrBlank()) {
+            return mapOf("ok" to false, "status" to "PC_TOKEN_MISSING", "reason" to "Save your JARVIS_PC_TOKEN in Settings -> Windows PC Companion.")
+        }
+        return runCatching {
+            val payload = JSONObject()
+                .put("action", action)
+                .put("args", runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject()))
+                .toString()
+            val conn = (URL("$cleanBase/command").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 5_000
+                readTimeout = 10_000
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("X-Jarvis-Token", token)
+            }
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText().take(200_000) }.orEmpty()
+            conn.disconnect()
+            if (code == 401) {
+                return mapOf("ok" to false, "status" to "PC_UNAUTHORIZED", "reason" to "PC Companion rejected the pairing token (HTTP 401).")
+            }
+            if (code !in 200..299) {
+                return mapOf("ok" to false, "status" to "PC_HTTP_ERROR", "reason" to "PC Companion returned HTTP $code.")
+            }
+            val parsed = JSONObject(raw)
+            jsonToMap(parsed)
+        }.getOrElse { err ->
+            mapOf("ok" to false, "status" to "PC_UNREACHABLE", "reason" to "Could not reach Windows PC Companion: ${err.message ?: "connection failed"}")
+        }
+    }
+
+    private fun jsonToMap(obj: JSONObject): Map<String, Any?> {
+        val out = mutableMapOf<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = jsonValue(obj.opt(k))
+        }
+        return out
+    }
+
+    private fun jsonValue(v: Any?): Any? = when (v) {
+        JSONObject.NULL, null -> null
+        is JSONObject -> jsonToMap(v)
+        is JSONArray -> (0 until v.length()).map { jsonValue(v.opt(it)) }
+        else -> v
     }
 
     private fun stageClipboard(label: String, text: String) {

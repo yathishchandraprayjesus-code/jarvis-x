@@ -40,6 +40,17 @@ void main() {
     expect(find.text('Connected AI & Creative Apps'), findsOneWidget);
     expect(find.text('Muse • Ready'), findsOneWidget);
 
+    await tester.scrollUntilVisible(
+      find.text('Windows PC Companion'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(find.text('Save PC'), findsOneWidget);
+    expect(find.text('Test PC'), findsOneWidget);
+
     Navigator.of(tester.element(find.byType(BottomSheet))).pop();
     await tester.pumpAndSettle();
 
@@ -51,7 +62,7 @@ void main() {
     expect(find.text('Run Marketing'), findsOneWidget);
   });
 
-  testWidgets('TasksSheet renders persisted delegated workflows honestly', (tester) async {
+  testWidgets('TasksSheet renders persisted delegated workflows and recoverable Retry action', (tester) async {
     final bridge = FakeJarvisBridge();
     addTearDown(bridge.dispose);
     bridge.storedOvernightQueues.add({
@@ -72,5 +83,6 @@ void main() {
     expect(find.text('Workflows'), findsOneWidget);
     expect(find.text('GRACE OF LORD Marketing'), findsOneWidget);
     expect(find.text('Working'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
   });
 }

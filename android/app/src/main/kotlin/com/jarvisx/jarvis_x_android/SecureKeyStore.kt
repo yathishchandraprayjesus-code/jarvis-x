@@ -89,5 +89,6 @@ class SecureKeyStore(context: Context) {
         private const val PREFS_NAME = "jarvis_x_secure_keys"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val SLOT_GEMINI = "gemini_primary"
+        const val SLOT_PC_COMPANION = "pc_companion_token"
     }
 }

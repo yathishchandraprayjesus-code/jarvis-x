@@ -24,7 +24,10 @@ import java.util.concurrent.Executors
  */
 class MainActivity : FlutterActivity() {
 
-    private val worker = Executors.newFixedThreadPool(5)
+    // Dedicated lanes so blocking AI-to-AI waits (up to 45s) never starve SQLite or UI status calls.
+    private val dbExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newFixedThreadPool(4)
+    private val automationExecutor = Executors.newSingleThreadExecutor()
     private lateinit var db: JarvisDatabase
     private lateinit var keyStore: SecureKeyStore
     private lateinit var permissions: PermissionStateMachine
@@ -142,34 +145,35 @@ class MainActivity : FlutterActivity() {
                 result.success(JarvisScreenCaptureService.statusMap())
             }
 
-            // --- Accessibility & Device Automation ---
+            // --- Accessibility & Device Automation (isolated serial lane) ---
             "setAutomationPaused" -> {
                 JarvisAccessibilityService.automationPaused = call.argument<Boolean>("paused") ?: false
                 result.success(true)
             }
-            "inspectScreen" -> runAsync(result) { JarvisAccessibilityService.inspectScreen() }
-            "accessibilityClickText" -> runAsync(result) {
+            "inspectScreen" -> runAuto(result) { JarvisAccessibilityService.inspectScreen() }
+            "detectScreenDialogs" -> runAuto(result) { JarvisAccessibilityService.detectDialogsAndErrors() }
+            "accessibilityClickText" -> runAuto(result) {
                 JarvisAccessibilityService.clickText(
                     call.argument<String>("text").orEmpty(),
                     call.argument<Boolean>("longClick") ?: false,
                 )
             }
-            "accessibilityTypeText" -> runAsync(result) {
+            "accessibilityTypeText" -> runAuto(result) {
                 JarvisAccessibilityService.typeText(
                     call.argument<String>("target").orEmpty(),
                     call.argument<String>("text").orEmpty(),
                 )
             }
-            "accessibilityScroll" -> runAsync(result) {
+            "accessibilityScroll" -> runAuto(result) {
                 JarvisAccessibilityService.scroll(call.argument<String>("direction") ?: "forward")
             }
-            "accessibilityTapXy" -> runAsync(result) {
+            "accessibilityTapXy" -> runAuto(result) {
                 JarvisAccessibilityService.tapXy(
                     (call.argument<Double>("x") ?: -1.0).toFloat(),
                     (call.argument<Double>("y") ?: -1.0).toFloat(),
                 )
             }
-            "accessibilityNavigate" -> runAsync(result) {
+            "accessibilityNavigate" -> runAuto(result) {
                 JarvisAccessibilityService.navigateGlobal(call.argument<String>("action").orEmpty())
             }
 
@@ -182,7 +186,7 @@ class MainActivity : FlutterActivity() {
             "playMedia" -> runAsync(result) { apps.playMediaSearch(call.argument<String>("query").orEmpty()) }
             "getLatestProduct" -> runAsync(result) { apps.getLatestProduct() }
             "resolveContacts" -> runAsync(result) { apps.resolveContacts(call.argument<String>("query").orEmpty()) }
-            "executeWhatsAppMessage" -> runAsync(result) {
+            "executeWhatsAppMessage" -> runAuto(result) {
                 apps.executeWhatsAppWorkflow(
                     contactName = call.argument<String>("contactName").orEmpty(),
                     phoneNumber = call.argument<String>("phoneNumber").orEmpty(),
@@ -227,11 +231,16 @@ class MainActivity : FlutterActivity() {
                 apps.auditFourthwallStorefront(call.argument<String>("url").orEmpty())
             }
             "discoverAiApps" -> runAsync(result) { phoneAi.discoverAndPersistAiApps() }
-            "sendPromptToPhoneAiApp" -> runAsync(result) {
+            "cancelPhoneAiSession" -> {
+                phoneAi.cancelActiveSession()
+                result.success(true)
+            }
+            "sendPromptToPhoneAiApp" -> runAuto(result) {
                 phoneAi.sendPromptAndCaptureResponse(
                     appKey = call.argument<String>("appKey").orEmpty(),
                     prompt = call.argument<String>("prompt").orEmpty(),
                     waitTimeoutMs = call.argument<Number>("timeoutMs")?.toLong() ?: 28_000L,
+                    allowWebFallback = call.argument<Boolean>("allowWebFallback") ?: true,
                 )
             }
             "scanRecentExports" -> runAsync(result) {
@@ -239,6 +248,34 @@ class MainActivity : FlutterActivity() {
             }
             "fetchProductFromUrl" -> runAsync(result) {
                 apps.fetchProductFromUrl(call.argument<String>("url").orEmpty())
+            }
+
+            // --- Windows PC Companion (pairing token encrypted in Keystore) ---
+            "getPcConfig" -> runDb(result) {
+                mapOf(
+                    "url" to (db.getSetting("pc_companion_url") ?: ""),
+                    "has_token" to keyStore.hasApiKey(SecureKeyStore.SLOT_PC_COMPANION),
+                )
+            }
+            "savePcConfig" -> runDb(result) {
+                val url = call.argument<String>("url")?.trim().orEmpty()
+                val token = call.argument<String>("token")
+                db.putSetting("pc_companion_url", url)
+                if (token != null) {
+                    keyStore.saveApiKey(SecureKeyStore.SLOT_PC_COMPANION, token)
+                }
+                mapOf(
+                    "ok" to true,
+                    "url" to url,
+                    "has_token" to keyStore.hasApiKey(SecureKeyStore.SLOT_PC_COMPANION),
+                )
+            }
+            "pcCommand" -> runAsync(result) {
+                val url = call.argument<String>("url")?.takeIf { it.isNotBlank() }
+                    ?: db.getSetting("pc_companion_url").orEmpty()
+                val action = call.argument<String>("action").orEmpty()
+                val argsJson = call.argument<String>("argsJson") ?: "{}"
+                apps.performPcRequest(url, action, argsJson, keyStore)
             }
 
             // --- Secure Keystore & AI Proxy (key NEVER returned to Dart) ---
@@ -271,46 +308,46 @@ class MainActivity : FlutterActivity() {
                 )
             }
 
-            // --- SQLite DB (jarvis_x_standalone.db, 14 tables preserved) ---
-            "dbStats" -> runAsync(result) { db.getStats() }
-            "ensureConversation" -> runAsync(result) { db.ensureDefaultConversation() }
-            "listMessages" -> runAsync(result) {
+            // --- SQLite DB (jarvis_x_standalone.db, isolated fast lane) ---
+            "dbStats" -> runDb(result) { db.getStats() }
+            "ensureConversation" -> runDb(result) { db.ensureDefaultConversation() }
+            "listMessages" -> runDb(result) {
                 db.listMessages(
                     call.argument<String>("conversationId") ?: "conv_main",
                     call.argument<Int>("limit") ?: 80,
                 )
             }
-            "insertMessage" -> runAsync(result) {
+            "insertMessage" -> runDb(result) {
                 db.insertMessage(
                     call.argument<String>("conversationId") ?: "conv_main",
                     call.argument<String>("role") ?: "user",
                     call.argument<String>("content").orEmpty(),
                 )
             }
-            "getSetting" -> runAsync(result) { db.getSetting(call.argument<String>("key").orEmpty()) }
-            "putSetting" -> runAsync(result) {
+            "getSetting" -> runDb(result) { db.getSetting(call.argument<String>("key").orEmpty()) }
+            "putSetting" -> runDb(result) {
                 db.putSetting(call.argument<String>("key").orEmpty(), call.argument<String>("value").orEmpty())
                 true
             }
-            "saveMemory" -> runAsync(result) {
+            "saveMemory" -> runDb(result) {
                 db.saveMemory(
                     keyName = call.argument<String>("keyName").orEmpty(),
                     content = call.argument<String>("content").orEmpty(),
                     memoryType = call.argument<String>("memoryType") ?: "general",
                 )
             }
-            "searchMemories" -> runAsync(result) {
+            "searchMemories" -> runDb(result) {
                 db.searchMemories(call.argument<String>("query").orEmpty(), call.argument<Int>("limit") ?: 20)
             }
-            "deleteMemory" -> runAsync(result) { db.deleteMemory(call.argument<String>("id").orEmpty()) }
-            "upsertTask" -> runAsync(result) {
+            "deleteMemory" -> runDb(result) { db.deleteMemory(call.argument<String>("id").orEmpty()) }
+            "upsertTask" -> runDb(result) {
                 @Suppress("UNCHECKED_CAST")
                 db.upsertTask((call.arguments as? Map<String, Any?>) ?: emptyMap())
             }
-            "listTasks" -> runAsync(result) { db.listTasks(call.argument<Int>("limit") ?: 50) }
-            "listNotifications" -> runAsync(result) { db.listNotifications(call.argument<Int>("limit") ?: 30) }
-            "listAppCapabilities" -> runAsync(result) { db.listAppCapabilities() }
-            "upsertOvernightQueue" -> runAsync(result) {
+            "listTasks" -> runDb(result) { db.listTasks(call.argument<Int>("limit") ?: 50) }
+            "listNotifications" -> runDb(result) { db.listNotifications(call.argument<Int>("limit") ?: 30) }
+            "listAppCapabilities" -> runDb(result) { db.listAppCapabilities() }
+            "upsertOvernightQueue" -> runDb(result) {
                 db.upsertOvernightQueue(
                     id = call.argument<String>("id").orEmpty(),
                     title = call.argument<String>("title").orEmpty(),
@@ -319,8 +356,8 @@ class MainActivity : FlutterActivity() {
                     checkpointJson = call.argument<String>("checkpointJson") ?: "{}",
                 )
             }
-            "listOvernightQueues" -> runAsync(result) { db.listOvernightQueues(call.argument<Int>("limit") ?: 30) }
-            "upsertProjectContext" -> runAsync(result) {
+            "listOvernightQueues" -> runDb(result) { db.listOvernightQueues(call.argument<Int>("limit") ?: 30) }
+            "upsertProjectContext" -> runDb(result) {
                 db.upsertProjectContext(
                     id = call.argument<String>("id").orEmpty(),
                     title = call.argument<String>("title").orEmpty(),
@@ -330,16 +367,16 @@ class MainActivity : FlutterActivity() {
                     status = call.argument<String>("status") ?: "ACTIVE",
                 )
             }
-            "listProjectContexts" -> runAsync(result) { db.listProjectContexts() }
-            "upsertWebsiteMonitor" -> runAsync(result) {
+            "listProjectContexts" -> runDb(result) { db.listProjectContexts() }
+            "upsertWebsiteMonitor" -> runDb(result) {
                 db.upsertWebsiteMonitor(
                     id = call.argument<String>("id").orEmpty(),
                     label = call.argument<String>("label").orEmpty(),
                     url = call.argument<String>("url").orEmpty(),
                 )
             }
-            "listWebsiteMonitors" -> runAsync(result) { db.listWebsiteMonitors() }
-            "upsertApproval" -> runAsync(result) {
+            "listWebsiteMonitors" -> runDb(result) { db.listWebsiteMonitors() }
+            "upsertApproval" -> runDb(result) {
                 db.upsertApproval(
                     id = call.argument<String>("id").orEmpty(),
                     taskId = call.argument<String>("taskId"),
@@ -349,8 +386,8 @@ class MainActivity : FlutterActivity() {
                 )
                 true
             }
-            "listResolvedApprovalIds" -> runAsync(result) { db.listResolvedApprovalIds() }
-            "insertAuditLog" -> runAsync(result) {
+            "listResolvedApprovalIds" -> runDb(result) { db.listResolvedApprovalIds() }
+            "insertAuditLog" -> runDb(result) {
                 db.insertAuditLog(
                     call.argument<String>("action").orEmpty(),
                     call.argument<String>("actor") ?: "orchestrator",
@@ -465,7 +502,7 @@ class MainActivity : FlutterActivity() {
                     startService(svcIntent)
                 }
                 // Give service a brief moment to call startForeground and enter active state.
-                worker.execute {
+                ioExecutor.execute {
                     Thread.sleep(250)
                     runOnUiThread { cb?.success(JarvisScreenCaptureService.statusMap()) }
                 }
@@ -475,8 +512,21 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun runAsync(result: MethodChannel.Result, block: () -> Any?) {
-        worker.execute {
+    private fun runDb(result: MethodChannel.Result, block: () -> Any?) =
+        submitOn(dbExecutor, result, block)
+
+    private fun runAuto(result: MethodChannel.Result, block: () -> Any?) =
+        submitOn(automationExecutor, result, block)
+
+    private fun runAsync(result: MethodChannel.Result, block: () -> Any?) =
+        submitOn(ioExecutor, result, block)
+
+    private fun submitOn(
+        executor: java.util.concurrent.ExecutorService,
+        result: MethodChannel.Result,
+        block: () -> Any?,
+    ) {
+        executor.execute {
             runCatching(block)
                 .onSuccess { value -> runOnUiThread { result.success(value) } }
                 .onFailure { err ->
@@ -488,8 +538,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        phoneAi.cancelActiveSession()
         voice.destroy()
-        worker.shutdownNow()
+        dbExecutor.shutdownNow()
+        ioExecutor.shutdownNow()
+        automationExecutor.shutdownNow()
         super.onDestroy()
     }
 

@@ -346,14 +346,14 @@ void main() {
         'app_key': 'muse',
         'prompt': 'Suggest 3 US/UK organic concepts',
       });
-      expect(bridge.calls.contains('phoneAi:muse'), isTrue);
+      expect(bridge.calls.any((c) => c.startsWith('phoneAi:muse:')), isTrue);
       expect(blocked.statusBadge, 'Sign-in required');
-      expect(blocked.payload['response_text'], isNull);
+      expect(blocked.payload['captured_response'], isNull);
 
       bridge.phoneAiResult = {
         'ok': true,
         'status': 'RESPONSE_CAPTURED',
-        'response_text': 'Observed real response from Muse screen.',
+        'captured_response': 'Observed real response from Muse screen.',
         'reason': 'Captured real response from Muse.',
       };
       final captured = await orchestrator.tools.dispatch('send_prompt_to_ai_app', {
@@ -361,7 +361,7 @@ void main() {
         'prompt': 'Suggest 3 US/UK organic concepts',
       });
       expect(captured.statusBadge, 'Response captured');
-      expect(captured.payload['response_text'], 'Observed real response from Muse screen.');
+      expect(captured.payload['captured_response'], 'Observed real response from Muse screen.');
     });
 
     test('discover_ai_apps syncs and returns installed capabilities', () async {
@@ -371,9 +371,16 @@ void main() {
       expect(res.statusBadge, 'AI apps synced');
     });
 
-    test('GRACE OF LORD marketing workflow runs 6-stage delegation with strict review gate', () async {
+    test('GRACE OF LORD marketing workflow captures AI response, avoids focus hijack, builds content pack, and closes on export verify', () async {
       await orchestrator.business.saveStorefrontUrl('https://graceoflord.fourthwall.com');
       expect(bridge.storedWebsiteMonitors.length, 1);
+
+      bridge.phoneAiResult = {
+        'ok': true,
+        'status': 'RESPONSE_CAPTURED',
+        'captured_response': 'Focus on minimal faith hoodies for UK commuters and US weekend wear.',
+        'reason': 'Captured real response from Muse (12 words, brief).',
+      };
 
       final wf = await orchestrator.delegation.runGraceOfLordMarketingWorkflow(
         storefrontUrl: orchestrator.business.storefrontUrl,
@@ -381,19 +388,29 @@ void main() {
         includeVideo: true,
       );
 
+      expect(bridge.calls.contains('phoneAi:muse:false'), isTrue);
       expect(bridge.storedOvernightQueues.length, 1);
-      expect(wf.steps.length, 5);
+      expect(wf.steps.length, 6);
       expect(wf.steps.firstWhere((s) => s.id == 'audit').verified, isTrue);
       expect(wf.steps.firstWhere((s) => s.id == 'discover').verified, isTrue);
-      expect(wf.steps.firstWhere((s) => s.id == 'research').status, 'WAITING_USER');
-      expect(wf.steps.firstWhere((s) => s.id == 'design').verified, isFalse);
+      expect(wf.steps.firstWhere((s) => s.id == 'research').verified, isTrue);
+      expect(wf.steps.firstWhere((s) => s.id == 'content_pack').verified, isTrue);
+      expect(wf.contentPack, contains('minimal faith hoodies'));
+      expect(wf.contentPack, contains('Faith Hoodie'));
+      // Canva opened once; Google Flow staged cleanly without ripping focus away.
+      expect(bridge.calls.where((c) => c.startsWith('google_flow:')).length, 0);
       expect(wf.steps.firstWhere((s) => s.id == 'design').status, 'WAITING_USER');
-      expect(wf.steps.firstWhere((s) => s.id == 'video').verified, isFalse);
       expect(wf.steps.firstWhere((s) => s.id == 'video').status, 'WAITING_USER');
-      // Must NOT falsely mark completed while real exports/sign-in remain unverified.
       expect(wf.stage.name, 'working');
-      expect(wf.reviewSummary, contains('2 verified'));
-      expect(wf.reviewSummary, contains('3 awaiting'));
+
+      // Real export verification closes waiting creative steps in DelegationEngine.
+      final closed = await orchestrator.delegation.completeExportSteps(
+        DateTime.now().millisecondsSinceEpoch,
+        'Verified export: grace_post.png',
+      );
+      expect(closed, greaterThanOrEqualTo(1));
+      final updatedWf = orchestrator.delegation.workflows.firstWhere((w) => w.id == wf.id);
+      expect(updatedWf.stage.name, 'completed');
     });
 
     test('BusinessWorkspace persists storefront URL, website monitor, and real audit context', () async {
@@ -498,6 +515,158 @@ void main() {
       expect(ids, contains('telugu_tts'));
       expect(ids, contains('mon_mon_1'));
       expect(ids, contains('no_ai_key'));
+    });
+  });
+
+  group('Hardened multitasking, recovery, dialogs & Windows PC Companion', () {
+    test('Priority queue runs high before low and enforces maxConcurrent cap', () async {
+      final scheduler = ResourceScheduler(bridge, maxConcurrent: 1);
+      final order = <String>[];
+      final hold = Completer<void>();
+
+      await scheduler.submit(
+        title: 'Blocker',
+        assignedAgent: 'worker',
+        work: (token, update) async {
+          order.add('blocker');
+          await hold.future;
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await scheduler.submit(
+        title: 'Low Job',
+        assignedAgent: 'worker',
+        priority: TaskPriority.low,
+        work: (token, update) async {
+          order.add('low');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await scheduler.submit(
+        title: 'High Job',
+        assignedAgent: 'worker',
+        priority: TaskPriority.high,
+        work: (token, update) async {
+          order.add('high');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      hold.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(order, ['blocker', 'high', 'low']);
+      scheduler.dispose();
+    });
+
+    test('Dependency DAG waits for prerequisite and isolates failure cleanly', () async {
+      final scheduler = ResourceScheduler(bridge);
+      final order = <String>[];
+
+      final okDep = await scheduler.submit(
+        title: 'Prereq OK',
+        assignedAgent: 'worker',
+        work: (token, update) async {
+          order.add('dep_ok');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await scheduler.submit(
+        title: 'Child OK',
+        assignedAgent: 'worker',
+        dependsOn: [okDep.id],
+        work: (token, update) async {
+          order.add('child_ok');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      final failDep = await scheduler.submit(
+        title: 'Prereq Fail',
+        assignedAgent: 'worker',
+        maxRetries: 0,
+        work: (token, update) async => throw Exception('boom'),
+      );
+      final blockedChild = await scheduler.submit(
+        title: 'Child Blocked',
+        assignedAgent: 'worker',
+        dependsOn: [failDep.id],
+        work: (token, update) async {
+          order.add('should_not_run');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(order, ['dep_ok', 'child_ok']);
+      expect(scheduler.tasks.firstWhere((t) => t.id == blockedChild.id).status, TaskStatus.failed);
+      scheduler.dispose();
+    });
+
+    test('Transient error auto-retries and interrupted persisted tasks actually recover', () async {
+      final scheduler = ResourceScheduler(bridge);
+      var attempts = 0;
+      final autoRetryTask = await scheduler.submit(
+        title: 'Flaky Task',
+        assignedAgent: 'worker',
+        maxRetries: 1,
+        work: (token, update) async {
+          attempts++;
+          if (attempts == 1) throw Exception('transient glitch');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(attempts, 2);
+      expect(scheduler.tasks.firstWhere((t) => t.id == autoRetryTask.id).status, TaskStatus.completed);
+      scheduler.dispose();
+
+      // Simulate restart with an in-flight persisted task having recoveryKey='discover_ai_apps'.
+      bridge.storedTasks.add(
+        const AssistantTask(
+          id: 't_interrupted',
+          title: 'Scan AI apps',
+          status: TaskStatus.running,
+          assignedAgent: 'orchestrator',
+          recoveryKey: 'discover_ai_apps',
+        ),
+      );
+      final reloaded = AssistantOrchestrator(bridge: bridge);
+      await reloaded.initialize();
+      final paused = reloaded.scheduler.tasks.firstWhere((t) => t.id == 't_interrupted');
+      expect(paused.status, TaskStatus.paused);
+      expect(reloaded.scheduler.canRetryTask(paused), isTrue);
+
+      final restarted = await reloaded.scheduler.resumeTask('t_interrupted');
+      expect(restarted, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(reloaded.scheduler.tasks.firstWhere((t) => t.id == 't_interrupted').status, TaskStatus.completed);
+      reloaded.dispose();
+    });
+
+    test('Cancel on screen task propagates cancelPhoneAiSession, and PC/dialog/content tools work', () async {
+      final hold = Completer<void>();
+      final screenTask = await orchestrator.scheduler.submit(
+        title: 'Ask Muse',
+        assignedAgent: 'ai_to_ai',
+        exclusiveResource: DeviceResource.screen,
+        work: (token, update) async {
+          await hold.future;
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await orchestrator.scheduler.cancelTask(screenTask.id);
+      hold.complete();
+      expect(bridge.calls.contains('cancelPhoneAiSession'), isTrue);
+
+      await orchestrator.submitUserMessage('pc status');
+      expect(bridge.calls.contains('pc:system_status'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'PC online');
+
+      await orchestrator.submitUserMessage('prepare social content pack');
+      expect(orchestrator.messages.last.content, contains('GRACE OF LORD'));
+
+      await orchestrator.submitUserMessage('check screen errors');
+      expect(orchestrator.messages.last.statusBadge, 'Screen checked');
     });
   });
 }

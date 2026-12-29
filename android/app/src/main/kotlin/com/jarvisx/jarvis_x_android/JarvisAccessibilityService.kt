@@ -142,12 +142,16 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
         val signature = Integer.toHexString(sigBuilder.toString().hashCode())
+        val diagnostics = detectDialogsAndErrorsInternal(pkg, root)
         return mapOf(
             "ok" to true,
             "active_package" to pkg,
             "screen_signature" to signature,
             "elements" to elements,
             "element_count" to elements.size,
+            "is_dialog" to diagnostics["is_dialog"],
+            "dialogs" to diagnostics["dialogs"],
+            "errors" to diagnostics["errors"],
             "timestamp_ms" to System.currentTimeMillis(),
         )
     }
@@ -445,12 +449,13 @@ class JarvisAccessibilityService : AccessibilityService() {
                         desc.equals(query, ignoreCase = true) ||
                         hint.equals(query, ignoreCase = true) ||
                         id.endsWith(query, ignoreCase = true)
-                    if (exact && (!preferEditable || n.isEditable)) return n
+                    val kindOk = if (preferEditable) n.isEditable else !n.isEditable
+                    if (exact && kindOk) return n
                     val contains = text.lowercase().contains(lower) ||
                         desc.lowercase().contains(lower) ||
                         hint.lowercase().contains(lower) ||
                         id.lowercase().contains(lower)
-                    if (contains && partialHit == null && (!preferEditable || n.isEditable)) {
+                    if (contains && partialHit == null && kindOk) {
                         partialHit = n
                     }
                 }
@@ -537,6 +542,94 @@ class JarvisAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun detectDialogsAndErrorsInternal(pkg: String, root: AccessibilityNodeInfo): Map<String, Any?> {
+        val dialogs = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        var isDialog = false
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var scanned = 0
+        while (stack.isNotEmpty() && scanned < 120) {
+            val n = stack.removeFirst()
+            val cls = n.className?.toString().orEmpty().lowercase()
+            if (cls.contains("dialog") || cls.contains("alertdialog") || cls.contains("popup")) {
+                isDialog = true
+            }
+            val text = n.text?.toString()?.trim().orEmpty()
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            val combined = if (text.isNotEmpty()) text else desc
+            if (combined.isNotEmpty()) {
+                val low = combined.lowercase()
+                if (DIALOG_MARKERS.any { low.contains(it) } && dialogs.size < 6) {
+                    dialogs.add(combined.take(120))
+                    if (low.contains("allow") || low.contains("cancel") || low.contains("dismiss") || low.contains("ok")) {
+                        isDialog = true
+                    }
+                }
+                if (ERROR_MARKERS.any { low.contains(it) } && errors.size < 6) {
+                    errors.add(combined.take(140))
+                }
+            }
+            scanned++
+            for (i in n.childCount - 1 downTo 0) {
+                n.getChild(i)?.let { stack.addFirst(it) }
+            }
+        }
+        return mapOf(
+            "ok" to true,
+            "active_package" to pkg,
+            "is_dialog" to isDialog,
+            "dialogs" to dialogs,
+            "errors" to errors,
+        )
+    }
+
+    private fun performImeEnterInternal(): Map<String, Any?> {
+        if (automationPaused) {
+            return mapOf("ok" to false, "reason" to "Visual automation is paused by user.")
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return mapOf("ok" to false, "reason" to "IME Enter action requires Android 11+.")
+        }
+        val root = bestInteractiveRoot()
+            ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
+        val pkg = root.packageName?.toString().orEmpty()
+        if (isSensitiveContext(pkg, root)) {
+            JarvisScreenCaptureService.clearCachedFrame()
+            return mapOf("ok" to false, "blocked_sensitive" to true, "reason" to "Blocked on sensitive screen.")
+        }
+        val editable = findFocusedEditable(root) ?: findBestNode(root, "", preferEditable = true)
+            ?: return mapOf("ok" to false, "reason" to "No editable prompt field found for IME Enter.")
+        if (editable.isPassword) {
+            return mapOf("ok" to false, "blocked_sensitive" to true, "reason" to "Refused on password field.")
+        }
+        val beforeSig = computeSignature(pkg, root)
+        val ok = editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        Thread.sleep(420)
+        val afterRoot = bestInteractiveRoot()
+        val afterSig = if (afterRoot != null) computeSignature(afterRoot.packageName?.toString().orEmpty(), afterRoot) else ""
+        val uiChanged = afterSig.isNotEmpty() && afterSig != beforeSig
+        return mapOf(
+            "ok" to ok,
+            "ui_changed" to uiChanged,
+            "verified" to (ok && uiChanged),
+            "reason" to if (ok && uiChanged) "Submitted via keyboard Enter and verified screen updated." else "IME Enter sent (change unverified).",
+        )
+    }
+
+    private fun findFocusedEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        while (stack.isNotEmpty()) {
+            val n = stack.removeFirst()
+            if (n.isEditable && (n.isFocused || n.isAccessibilityFocused)) return n
+            for (i in n.childCount - 1 downTo 0) {
+                n.getChild(i)?.let { stack.addFirst(it) }
+            }
+        }
+        return null
+    }
+
     companion object {
         @Volatile
         private var instance: JarvisAccessibilityService? = null
@@ -551,6 +644,15 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         @Volatile
         var automationPaused: Boolean = false
+
+        private val DIALOG_MARKERS = listOf(
+            "allow ", "don't allow", "not now", "try again", "dismiss", "cancel", "grant permission", "update required",
+        )
+
+        private val ERROR_MARKERS = listOf(
+            "something went wrong", "failed to", "unable to", "not responding", "error occurred",
+            "no internet", "network error", "connection lost", "timed out", "rate limit", "try again later",
+        )
 
         private val SENSITIVE_PACKAGE_TOKENS = listOf(
             "permissioncontroller",
@@ -584,6 +686,18 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         fun inspectScreen(): Map<String, Any?> =
             instance?.inspectInternal()
+                ?: mapOf("ok" to false, "reason" to "Device Control (Accessibility) is not active.")
+
+        fun detectDialogsAndErrors(): Map<String, Any?> {
+            val svc = instance
+                ?: return mapOf("ok" to false, "reason" to "Device Control (Accessibility) is not active.")
+            val root = svc.bestInteractiveRoot()
+                ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
+            return svc.detectDialogsAndErrorsInternal(root.packageName?.toString().orEmpty(), root)
+        }
+
+        fun performImeEnter(): Map<String, Any?> =
+            instance?.performImeEnterInternal()
                 ?: mapOf("ok" to false, "reason" to "Device Control (Accessibility) is not active.")
 
         fun clickText(target: String, longClick: Boolean = false): Map<String, Any?> =

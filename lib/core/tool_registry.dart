@@ -351,6 +351,119 @@ class JarvisToolRegistry {
       'description': 'List active, paused, waiting, completed, and failed tasks in JARVIS X.',
       'parameters': {'type': 'OBJECT', 'properties': {}},
     },
+    {
+      'name': 'retry_task',
+      'description': 'Retry an interrupted or failed task using its registered recovery handler.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'task_id': {'type': 'STRING'},
+        },
+        'required': ['task_id'],
+      },
+    },
+    {
+      'name': 'cancel_ai_session',
+      'description': 'Cancel an active phone-native AI-to-AI Accessibility wait/polling session.',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'detect_dialogs_and_errors',
+      'description': 'Inspect the active Android screen for permission/alert dialogs and visible error banners.',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'generate_social_content_pack',
+      'description': 'Generate a factual US/UK organic social content pack (Instagram/TikTok/Shorts/Pinterest hooks & captions) strictly from real GRACE OF LORD storefront data.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'objective': {'type': 'STRING'},
+        },
+      },
+    },
+    {
+      'name': 'pc_status',
+      'description': 'Check connectivity and capabilities of the paired Windows PC Companion.',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'pc_open_url',
+      'description': 'Open an https:// URL in the default browser on the paired Windows PC.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'url': {'type': 'STRING'},
+        },
+        'required': ['url'],
+      },
+    },
+    {
+      'name': 'pc_open_app',
+      'description': 'Launch an allowlisted Windows app (chrome, msedge, notepad, explorer, calc, code, mspaint) on the paired PC.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'app': {'type': 'STRING'},
+        },
+        'required': ['app'],
+      },
+    },
+    {
+      'name': 'pc_list_files',
+      'description': 'List files inside the sandboxed JARVIS_PC_WORKSPACE on the paired Windows PC.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'path': {'type': 'STRING'},
+        },
+      },
+    },
+    {
+      'name': 'pc_read_file',
+      'description': 'Read a text/markdown/csv/json file inside JARVIS_PC_WORKSPACE on the paired Windows PC.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'path': {'type': 'STRING'},
+        },
+        'required': ['path'],
+      },
+    },
+    {
+      'name': 'pc_write_file',
+      'description': 'Write a text/markdown/csv/json file inside JARVIS_PC_WORKSPACE on the paired Windows PC.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'path': {'type': 'STRING'},
+          'content': {'type': 'STRING'},
+        },
+        'required': ['path', 'content'],
+      },
+    },
+    {
+      'name': 'pc_summarize_document',
+      'description': 'Summarize line count, word count, headings, and preview of a document in JARVIS_PC_WORKSPACE.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'path': {'type': 'STRING'},
+        },
+        'required': ['path'],
+      },
+    },
+    {
+      'name': 'pc_run_workflow',
+      'description': 'Run a multi-step allowlisted workflow on the paired Windows PC Companion.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'steps_json': {'type': 'STRING', 'description': 'JSON array of {action, args} steps.'},
+        },
+        'required': ['steps_json'],
+      },
+    },
   ];
 
   Future<ToolDispatchResult> dispatch(String name, Map<String, dynamic> args) async {
@@ -644,14 +757,125 @@ class JarvisToolRegistry {
         final res = await bridge.scanRecentExports(sinceMs);
         final verified = res['verified'] == true || ((res['count'] as num?)?.toInt() ?? 0) > 0;
         if (verified) {
-          await scheduler.completeExternalWorkflows(
-            sinceMs,
-            res['reason']?.toString() ?? 'Verified export',
-          );
+          final note = res['reason']?.toString() ?? 'Verified export';
+          await scheduler.completeExternalWorkflows(sinceMs, note);
+          await delegation.completeExportSteps(sinceMs, note);
         }
         return ToolDispatchResult(
           payload: res,
           statusBadge: verified ? 'Export verified' : 'No export yet',
+        );
+
+      case 'retry_task':
+        final taskId = args['task_id']?.toString() ?? '';
+        final retried = await scheduler.retryTask(taskId);
+        return ToolDispatchResult(
+          payload: {
+            'ok': retried,
+            'reason': retried
+                ? 'Queued retry for task $taskId.'
+                : 'No automatic recovery handler registered for task $taskId.',
+          },
+          statusBadge: retried ? 'Retrying' : null,
+        );
+
+      case 'cancel_ai_session':
+        await bridge.cancelPhoneAiSession();
+        return const ToolDispatchResult(
+          payload: {'ok': true, 'reason': 'Cancelled active phone-native AI session.'},
+          statusBadge: 'Cancelled',
+        );
+
+      case 'detect_dialogs_and_errors':
+        return ToolDispatchResult(payload: await bridge.detectScreenDialogs());
+
+      case 'generate_social_content_pack':
+        final latest = business.lastAudit;
+        final sampled = (latest?['sampled_products'] as List?)?.whereType<Map>().toList() ?? [];
+        final pack = DelegationEngine.buildOrganicContentPack(
+          sampledProducts: sampled,
+          objective: args['objective']?.toString() ?? 'Grow organic US/UK buyers for GRACE OF LORD',
+        );
+        return ToolDispatchResult(
+          payload: {
+            'ok': true,
+            'content_pack': pack,
+            'used_real_products': sampled.isNotEmpty,
+            'reason': pack,
+          },
+          statusBadge: sampled.isNotEmpty ? 'Content pack ready' : 'Template ready',
+        );
+
+      case 'pc_status':
+        final res = await bridge.pcCommand(action: 'system_status');
+        return ToolDispatchResult(
+          payload: res,
+          statusBadge: res['ok'] == true ? 'PC online' : 'PC offline',
+        );
+
+      case 'pc_open_url':
+        final res = await bridge.pcCommand(
+          action: 'open_url',
+          args: {'url': args['url']?.toString() ?? ''},
+        );
+        return ToolDispatchResult(payload: res, statusBadge: res['ok'] == true ? 'Opened on PC' : null);
+
+      case 'pc_open_app':
+        final res = await bridge.pcCommand(
+          action: 'open_app',
+          args: {'app': args['app']?.toString() ?? ''},
+        );
+        return ToolDispatchResult(payload: res, statusBadge: res['ok'] == true ? 'PC app launched' : null);
+
+      case 'pc_list_files':
+        return ToolDispatchResult(
+          payload: await bridge.pcCommand(
+            action: 'list_files',
+            args: {'path': args['path']?.toString() ?? ''},
+          ),
+        );
+
+      case 'pc_read_file':
+        return ToolDispatchResult(
+          payload: await bridge.pcCommand(
+            action: 'read_text_file',
+            args: {'path': args['path']?.toString() ?? ''},
+          ),
+        );
+
+      case 'pc_write_file':
+        return ToolDispatchResult(
+          payload: await bridge.pcCommand(
+            action: 'write_text_file',
+            args: {
+              'path': args['path']?.toString() ?? '',
+              'content': args['content']?.toString() ?? '',
+            },
+          ),
+          statusBadge: 'PC file saved',
+        );
+
+      case 'pc_summarize_document':
+        return ToolDispatchResult(
+          payload: await bridge.pcCommand(
+            action: 'summarize_document',
+            args: {'path': args['path']?.toString() ?? ''},
+          ),
+        );
+
+      case 'pc_run_workflow':
+        List<dynamic> parsedSteps = [];
+        try {
+          final decoded = jsonDecode(args['steps_json']?.toString() ?? '[]');
+          if (decoded is List) parsedSteps = decoded;
+        } catch (_) {}
+        final res = await bridge.pcCommand(
+          action: 'run_workflow',
+          args: {'steps': parsedSteps},
+        );
+        return ToolDispatchResult(
+          payload: res,
+          statusBadge: res['ok'] == true ? 'PC workflow done' : 'PC workflow partial',
         );
 
       case 'save_memory':

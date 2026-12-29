@@ -98,6 +98,13 @@ class PhoneNativeAiBridge(
         return results
     }
 
+    @Volatile
+    private var cancelGeneration: Long = 0L
+
+    fun cancelActiveSession() {
+        cancelGeneration++
+    }
+
     /**
      * Executes real phone-native prompt submission and response capture inside
      * an installed AI app using AccessibilityService. Never fabricates output.
@@ -106,7 +113,9 @@ class PhoneNativeAiBridge(
         appKey: String,
         prompt: String,
         waitTimeoutMs: Long = 28_000L,
+        allowWebFallback: Boolean = true,
     ): Map<String, Any?> {
+        val myGen = ++cancelGeneration
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) {
             return mapOf("ok" to false, "status" to "EMPTY_PROMPT", "reason" to "Instruction text is empty.")
@@ -128,6 +137,14 @@ class PhoneNativeAiBridge(
         stageClipboard("JARVIS X -> ${spec.displayName}", cleanPrompt)
 
         val pkg = entry?.get("package_name")?.toString().orEmpty()
+        if (pkg.isEmpty() && !allowWebFallback) {
+            return mapOf(
+                "ok" to false,
+                "status" to "APP_NOT_INSTALLED",
+                "app_key" to spec.key,
+                "reason" to "${spec.displayName} native app is not installed on this phone — skipped background browser hijack.",
+            )
+        }
         val launched: Boolean
         val targetPackage: String
         if (spec.key == "google_flow" && spec.webFallbackUrl != null) {
@@ -188,6 +205,7 @@ class PhoneNativeAiBridge(
         var activeInspection: Map<String, Any?> = emptyMap()
         val startWait = System.currentTimeMillis()
         while (System.currentTimeMillis() - startWait < 6_000L) {
+            if (myGen != cancelGeneration) return cancelledResult(spec)
             Thread.sleep(550)
             activeInspection = JarvisAccessibilityService.inspectScreen()
             if (activeInspection["blocked_sensitive"] == true) {
@@ -214,6 +232,8 @@ class PhoneNativeAiBridge(
             )
         }
 
+        if (myGen != cancelGeneration) return cancelledResult(spec)
+
         // Enter instruction into editable prompt field (prefer hint matches, else first editable).
         var typed: Map<String, Any?> = mapOf("ok" to false)
         for (hint in spec.promptHints) {
@@ -237,14 +257,20 @@ class PhoneNativeAiBridge(
 
         val baselineAfterType = extractVisibleTextSet(JarvisAccessibilityService.inspectScreen())
 
-        // Submit instruction through normal UI button.
+        // Submit instruction through normal UI button (EditText nodes excluded in AccessibilityService).
         var submitted = false
         for (btn in spec.submitHints) {
+            if (myGen != cancelGeneration) return cancelledResult(spec)
             val click = JarvisAccessibilityService.clickText(btn)
             if (click["ok"] == true && click["ui_changed"] == true) {
                 submitted = true
                 break
             }
+        }
+        // API 30+ keyboard Enter fallback for apps with unlabeled icon-only send buttons.
+        if (!submitted) {
+            val imeRes = JarvisAccessibilityService.performImeEnter()
+            submitted = imeRes["verified"] == true
         }
         if (!submitted) {
             return mapOf(
@@ -256,14 +282,27 @@ class PhoneNativeAiBridge(
         }
 
         // Poll for real response text until it stabilizes across 2 consecutive polls.
+        val promptPrefix = cleanPrompt.take(40).lowercase(Locale.ROOT)
         val deadline = System.currentTimeMillis() + waitTimeoutMs.coerceIn(8_000L, 45_000L)
         var lastSnapshot = ""
         var stablePolls = 0
         var latestCaptured = ""
         while (System.currentTimeMillis() < deadline) {
+            if (myGen != cancelGeneration) return cancelledResult(spec)
             Thread.sleep(1_300)
             val snap = JarvisAccessibilityService.inspectScreen()
             if (snap["ok"] != true) continue
+            val currentPkg = snap["active_package"]?.toString().orEmpty()
+            // Abort cleanly if user switched away so unrelated screen text is never captured as AI output.
+            if (currentPkg.isNotEmpty() && currentPkg != targetPackage && !currentPkg.contains(spec.key)) {
+                return mapOf(
+                    "ok" to false,
+                    "status" to "TARGET_APP_BACKGROUNDED",
+                    "app_key" to spec.key,
+                    "display_name" to spec.displayName,
+                    "reason" to "Stopped waiting because you navigated away from ${spec.displayName}.",
+                )
+            }
             val texts = extractVisibleTextSet(snap)
             if (looksLikeAuthOrBotCheck(texts)) {
                 return mapOf(
@@ -274,10 +313,14 @@ class PhoneNativeAiBridge(
                 )
             }
             val newLines = texts.filter { t ->
+                val low = t.lowercase(Locale.ROOT)
                 t !in baselineAfterType &&
                     t != cleanPrompt &&
+                    (promptPrefix.length < 16 || !low.startsWith(promptPrefix)) &&
                     t.length >= 4 &&
-                    !NOISE_LABELS.contains(t.lowercase(Locale.ROOT))
+                    !NOISE_LABELS.contains(low) &&
+                    !low.endsWith("thinking...") &&
+                    !low.endsWith("searching...")
             }
             val joined = newLines.joinToString("\n").take(3500)
             if (joined.isNotBlank()) {
@@ -293,13 +336,30 @@ class PhoneNativeAiBridge(
         }
 
         return if (latestCaptured.isNotBlank()) {
+            val words = latestCaptured.split(Regex("\\s+")).count { it.isNotBlank() }
+            val lowerOut = latestCaptured.lowercase(Locale.ROOT)
+            val containsError = lowerOut.contains("something went wrong") ||
+                lowerOut.contains("rate limit") ||
+                lowerOut.contains("unable to process")
+            val quality = when {
+                containsError -> "error_or_blocked"
+                words >= 15 -> "substantive"
+                else -> "brief"
+            }
             mapOf(
-                "ok" to true,
-                "status" to "RESPONSE_CAPTURED",
+                "ok" to !containsError,
+                "status" to if (containsError) "APP_REPORTED_ERROR" else "RESPONSE_CAPTURED",
                 "app_key" to spec.key,
                 "display_name" to spec.displayName,
                 "captured_response" to latestCaptured,
-                "reason" to "Captured real response from ${spec.displayName} (${latestCaptured.length} chars).",
+                "word_count" to words,
+                "response_quality" to quality,
+                "contains_error" to containsError,
+                "reason" to if (containsError) {
+                    "${spec.displayName} returned an error message on screen."
+                } else {
+                    "Captured real response from ${spec.displayName} ($words words, $quality)."
+                },
             )
         } else {
             mapOf(
@@ -311,6 +371,14 @@ class PhoneNativeAiBridge(
             )
         }
     }
+
+    private fun cancelledResult(spec: AiAppSpec): Map<String, Any?> = mapOf(
+        "ok" to false,
+        "status" to "CANCELLED",
+        "app_key" to spec.key,
+        "display_name" to spec.displayName,
+        "reason" to "Cancelled ${spec.displayName} interaction.",
+    )
 
     private fun extractVisibleTextSet(inspection: Map<String, Any?>): List<String> {
         @Suppress("UNCHECKED_CAST")

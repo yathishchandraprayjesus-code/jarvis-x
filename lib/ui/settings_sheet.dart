@@ -21,7 +21,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
   final _keyController = TextEditingController();
   final _storefrontController = TextEditingController();
   final _trustedController = TextEditingController();
+  final _pcUrlController = TextEditingController();
+  final _pcTokenController = TextEditingController();
   bool _savingKey = false;
+  bool _hasPcToken = false;
   String? _statusMsg;
 
   @override
@@ -33,9 +36,12 @@ class _SettingsSheetState extends State<SettingsSheet> {
   Future<void> _loadSettings() async {
     final url = await widget.orchestrator.bridge.getSetting('business_storefront_url');
     final trusted = await widget.orchestrator.bridge.getSetting('trusted_whatsapp_contacts');
+    final pcCfg = await widget.orchestrator.bridge.getPcConfig();
     if (!mounted) return;
     _storefrontController.text = url ?? '';
     _trustedController.text = trusted ?? '';
+    _pcUrlController.text = pcCfg['url']?.toString() ?? '';
+    setState(() => _hasPcToken = pcCfg['has_token'] == true);
   }
 
   @override
@@ -43,7 +49,37 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _keyController.dispose();
     _storefrontController.dispose();
     _trustedController.dispose();
+    _pcUrlController.dispose();
+    _pcTokenController.dispose();
     super.dispose();
+  }
+
+  Future<void> _savePcConfig() async {
+    final url = _pcUrlController.text.trim();
+    final tokenRaw = _pcTokenController.text.trim();
+    final res = await widget.orchestrator.bridge.savePcConfig(
+      url: url,
+      token: tokenRaw.isNotEmpty ? tokenRaw : null,
+    );
+    _pcTokenController.clear();
+    if (!mounted) return;
+    setState(() {
+      _hasPcToken = res['has_token'] == true;
+      _statusMsg = 'Saved Windows PC Companion settings (token encrypted in Keystore).';
+    });
+  }
+
+  Future<void> _testPcConnection() async {
+    final res = await widget.orchestrator.bridge.pcCommand(
+      action: 'system_status',
+      urlOverride: _pcUrlController.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() {
+      _statusMsg = res['ok'] == true
+          ? 'PC online: ${res['os']} (${res['disk_free_gb']} GB free)'
+          : (res['reason']?.toString() ?? 'Could not reach PC Companion.');
+    });
   }
 
   Future<void> _saveApiKey() async {
@@ -400,6 +436,68 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                 child: const Text('Remove'),
                               ),
                             ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Windows PC Companion'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              _hasPcToken ? Icons.laptop_windows_rounded : Icons.desktop_access_disabled_rounded,
+                              size: 16,
+                              color: _hasPcToken ? JarvisTheme.accent : JarvisTheme.textSecondary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _hasPcToken
+                                    ? 'Pairing token saved (hidden in Keystore)'
+                                    : 'Optional — run pc_companion/jarvis_pc_agent.py on Windows',
+                                style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _pcUrlController,
+                          keyboardType: TextInputType.url,
+                          decoration: const InputDecoration(
+                            hintText: 'http://192.168.1.x:8787 or https://...',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _pcTokenController,
+                          obscureText: true,
+                          enableSuggestions: false,
+                          autocorrect: false,
+                          decoration: const InputDecoration(
+                            hintText: 'Paste JARVIS_PC_TOKEN',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            FilledButton.tonal(
+                              onPressed: _savePcConfig,
+                              child: const Text('Save PC'),
+                            ),
+                            OutlinedButton(
+                              onPressed: _testPcConnection,
+                              child: const Text('Test PC'),
+                            ),
                           ],
                         ),
                       ],

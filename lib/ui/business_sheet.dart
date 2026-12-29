@@ -188,6 +188,28 @@ class _BusinessSheetState extends State<BusinessSheet> {
                         ),
                       ),
                   ],
+                  if (widget.orchestrator.delegation.workflows.any((w) => w.contentPack.isNotEmpty)) ...[
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Latest Social Content Pack (Draft)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: JarvisTheme.accent),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: JarvisTheme.surfaceRaised,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: JarvisTheme.border),
+                      ),
+                      child: SelectableText(
+                        widget.orchestrator.delegation.workflows
+                            .firstWhere((w) => w.contentPack.isNotEmpty)
+                            .contentPack,
+                        style: const TextStyle(fontSize: 11, color: JarvisTheme.textPrimary, height: 1.4),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   const Text(
                     'Analytics note: public storefront inspection only. Live orders, traffic, and revenue require authenticated Fourthwall access.',

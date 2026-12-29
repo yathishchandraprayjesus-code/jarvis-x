@@ -35,6 +35,24 @@ enum TaskStatus {
 
 enum DeviceResource { screen, mic, audio, network }
 
+enum TaskPriority { high, normal, low }
+
+extension TaskPriorityWeight on TaskPriority {
+  int get weight => switch (this) {
+        TaskPriority.high => 3,
+        TaskPriority.normal => 2,
+        TaskPriority.low => 1,
+      };
+
+  static TaskPriority fromWire(String? raw) {
+    final lower = (raw ?? '').toLowerCase();
+    for (final p in TaskPriority.values) {
+      if (p.name == lower) return p;
+    }
+    return TaskPriority.normal;
+  }
+}
+
 extension TaskStatusWire on TaskStatus {
   String get wire => name.toUpperCase();
 
@@ -75,6 +93,12 @@ class AssistantTask {
     this.progress = 0.0,
     this.stepLabel = '',
     this.resource,
+    this.priority = TaskPriority.normal,
+    this.dependsOn = const [],
+    this.retryCount = 0,
+    this.maxRetries = 1,
+    this.recoveryKey,
+    this.recoveryPayload = const {},
     this.requiresApproval = false,
     this.approved = false,
     this.policyCategory = 'CATEGORY_A_ROUTINE',
@@ -94,6 +118,12 @@ class AssistantTask {
   final double progress;
   final String stepLabel;
   final DeviceResource? resource;
+  final TaskPriority priority;
+  final List<String> dependsOn;
+  final int retryCount;
+  final int maxRetries;
+  final String? recoveryKey;
+  final Map<String, dynamic> recoveryPayload;
   final bool requiresApproval;
   final bool approved;
   final String policyCategory;
@@ -112,6 +142,12 @@ class AssistantTask {
     double? progress,
     String? stepLabel,
     DeviceResource? resource,
+    TaskPriority? priority,
+    List<String>? dependsOn,
+    int? retryCount,
+    int? maxRetries,
+    String? recoveryKey,
+    Map<String, dynamic>? recoveryPayload,
     bool? requiresApproval,
     bool? approved,
     String? policyCategory,
@@ -130,6 +166,12 @@ class AssistantTask {
       progress: progress ?? this.progress,
       stepLabel: stepLabel ?? this.stepLabel,
       resource: resource ?? this.resource,
+      priority: priority ?? this.priority,
+      dependsOn: dependsOn ?? this.dependsOn,
+      retryCount: retryCount ?? this.retryCount,
+      maxRetries: maxRetries ?? this.maxRetries,
+      recoveryKey: recoveryKey ?? this.recoveryKey,
+      recoveryPayload: recoveryPayload ?? this.recoveryPayload,
       requiresApproval: requiresApproval ?? this.requiresApproval,
       approved: approved ?? this.approved,
       policyCategory: policyCategory ?? this.policyCategory,
@@ -146,6 +188,12 @@ class AssistantTask {
     final checkpoint = <String, dynamic>{
       'progress': progress,
       'step_label': stepLabel,
+      'priority': priority.name,
+      if (dependsOn.isNotEmpty) 'depends_on': dependsOn,
+      'retry_count': retryCount,
+      'max_retries': maxRetries,
+      if (recoveryKey != null) 'recovery_key': recoveryKey,
+      if (recoveryPayload.isNotEmpty) 'recovery_payload': recoveryPayload,
       if (resource != null) 'resource': resource!.name,
       if (errorMessage.isNotEmpty) 'error_message': errorMessage,
       if (externalWorkflowTool != null) 'external_tool': externalWorkflowTool,
@@ -181,6 +229,13 @@ class AssistantTask {
       }
     }
 
+    final rawDeps = cp['depends_on'];
+    final deps = rawDeps is List ? rawDeps.map((e) => e.toString()).toList() : const <String>[];
+    final rawPayload = cp['recovery_payload'];
+    final recPayload = rawPayload is Map
+        ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, dynamic>{};
+
     return AssistantTask(
       id: map['id']?.toString() ?? '',
       title: map['title']?.toString() ?? 'Task',
@@ -190,6 +245,12 @@ class AssistantTask {
       progress: (cp['progress'] as num?)?.toDouble() ?? 0.0,
       stepLabel: cp['step_label']?.toString() ?? '',
       resource: res,
+      priority: TaskPriorityWeight.fromWire(cp['priority']?.toString()),
+      dependsOn: deps,
+      retryCount: (cp['retry_count'] as num?)?.toInt() ?? 0,
+      maxRetries: (cp['max_retries'] as num?)?.toInt() ?? 1,
+      recoveryKey: cp['recovery_key']?.toString(),
+      recoveryPayload: recPayload,
       requiresApproval: map['requires_approval'] == true || map['requires_approval'] == 1,
       approved: map['approved'] == true || map['approved'] == 1,
       policyCategory: map['policy_category']?.toString() ?? 'CATEGORY_A_ROUTINE',

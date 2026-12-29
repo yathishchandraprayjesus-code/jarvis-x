@@ -90,7 +90,7 @@ class TasksSheet extends StatelessWidget {
                           for (final wf in workflows)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 10),
-                              child: _WorkflowCard(workflow: wf),
+                              child: _WorkflowCard(workflow: wf, orchestrator: orchestrator),
                             ),
                           const SizedBox(height: 8),
                         ],
@@ -123,9 +123,10 @@ class TasksSheet extends StatelessWidget {
 }
 
 class _WorkflowCard extends StatelessWidget {
-  const _WorkflowCard({required this.workflow});
+  const _WorkflowCard({required this.workflow, required this.orchestrator});
 
   final DelegatedWorkflow workflow;
+  final AssistantOrchestrator orchestrator;
 
   @override
   Widget build(BuildContext context) {
@@ -181,24 +182,46 @@ class _WorkflowCard extends StatelessWidget {
                   Icon(
                     step.verified
                         ? Icons.check_circle_rounded
-                        : (step.status == 'FAILED' ? Icons.error_outline_rounded : Icons.schedule_rounded),
+                        : (step.status == 'FAILED' || step.status == 'CANCELLED'
+                            ? Icons.error_outline_rounded
+                            : Icons.schedule_rounded),
                     size: 14,
                     color: step.verified
                         ? JarvisTheme.accent
-                        : (step.status == 'FAILED' ? JarvisTheme.danger : JarvisTheme.warning),
+                        : (step.status == 'FAILED' || step.status == 'CANCELLED'
+                            ? JarvisTheme.danger
+                            : JarvisTheme.warning),
                   ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       '${step.title}${step.outputSummary.isNotEmpty ? ' — ${step.outputSummary}' : ''}',
                       style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
-                      maxLines: 2,
+                      maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
               ),
             ),
+          if (workflow.stage != DelegationStage.completed) ...[
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => orchestrator.delegation.retryWorkflow(workflow.id),
+                  child: const Text('Retry', style: TextStyle(fontSize: 12)),
+                ),
+                if (workflow.stage != DelegationStage.failed)
+                  TextButton(
+                    onPressed: () => orchestrator.delegation.cancelWorkflow(workflow.id),
+                    style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
+                    child: const Text('Cancel', style: TextStyle(fontSize: 12)),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -278,17 +301,29 @@ class _TaskCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ],
-          if (task.status.isActive) ...[
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: task.progress > 0 ? task.progress : null,
-                minHeight: 3,
-                backgroundColor: JarvisTheme.border,
-                valueColor: AlwaysStoppedAnimation<Color>(badgeColor),
-              ),
+          if (task.priority == TaskPriority.high || task.dependsOn.isNotEmpty || task.retryCount > 0) ...[
+            const SizedBox(height: 6),
+            Text(
+              [
+                if (task.priority == TaskPriority.high) 'High priority',
+                if (task.dependsOn.isNotEmpty) '${task.dependsOn.length} prerequisite(s)',
+                if (task.retryCount > 0) 'Retries: ${task.retryCount}',
+              ].join(' • '),
+              style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
             ),
+          ],
+          if (task.status.isActive || orchestrator.scheduler.canRetryTask(task)) ...[
+            const SizedBox(height: 10),
+            if (task.status.isActive)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: task.progress > 0 ? task.progress : null,
+                  minHeight: 3,
+                  backgroundColor: JarvisTheme.border,
+                  valueColor: AlwaysStoppedAnimation<Color>(badgeColor),
+                ),
+              ),
             const SizedBox(height: 8),
             Row(
               children: [
@@ -311,16 +346,25 @@ class _TaskCard extends StatelessWidget {
                     onPressed: () => orchestrator.scheduler.pauseTask(task.id),
                     child: const Text('Pause', style: TextStyle(fontSize: 12)),
                   ),
-                if (task.status == TaskStatus.paused)
+                if (task.status == TaskStatus.paused && !orchestrator.scheduler.canRetryTask(task))
                   TextButton(
                     onPressed: () => orchestrator.scheduler.resumeTask(task.id),
                     child: const Text('Resume', style: TextStyle(fontSize: 12)),
                   ),
-                TextButton(
-                  onPressed: () => orchestrator.scheduler.cancelTask(task.id),
-                  style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
-                  child: const Text('Cancel', style: TextStyle(fontSize: 12)),
-                ),
+                if (orchestrator.scheduler.canRetryTask(task))
+                  TextButton(
+                    onPressed: () => orchestrator.scheduler.resumeTask(task.id),
+                    child: Text(
+                      task.status == TaskStatus.failed ? 'Retry' : 'Resume / Retry',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                if (task.status.isActive)
+                  TextButton(
+                    onPressed: () => orchestrator.scheduler.cancelTask(task.id),
+                    style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
+                    child: const Text('Cancel', style: TextStyle(fontSize: 12)),
+                  ),
               ],
             ),
           ],

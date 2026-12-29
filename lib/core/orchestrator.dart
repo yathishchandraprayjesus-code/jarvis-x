@@ -30,9 +30,51 @@ class AssistantOrchestrator extends ChangeNotifier {
       delegation: delegation,
       business: business,
     );
-    scheduler.addListener(notifyListeners);
-    delegation.addListener(notifyListeners);
-    business.addListener(notifyListeners);
+    scheduler.addListener(_safeNotify);
+    delegation.addListener(_safeNotify);
+    business.addListener(_safeNotify);
+    _registerRecoveryHandlers();
+  }
+
+  void _registerRecoveryHandlers() {
+    scheduler.registerRecoveryHandler('audit_storefront', (task) {
+      return (token, update) async {
+        final url = task.recoveryPayload['url']?.toString() ?? business.storefrontUrl;
+        update(0.35, 'Auditing $url...');
+        final res = await bridge.auditFourthwallStorefront(url);
+        return TaskExecutionOutcome(
+          status: res['ok'] == true ? TaskStatus.completed : TaskStatus.failed,
+          summary: res['reason']?.toString() ?? '',
+          stepLabel: res['ok'] == true ? 'Storefront audited' : 'Audit failed',
+          errorMessage: res['ok'] == true ? '' : (res['reason']?.toString() ?? 'Audit failed'),
+        );
+      };
+    });
+    scheduler.registerRecoveryHandler('discover_ai_apps', (_) {
+      return (token, update) async {
+        update(0.4, 'Scanning AI & creative apps...');
+        final apps = await bridge.discoverAiApps();
+        _aiApps = apps;
+        _safeNotify();
+        return TaskExecutionOutcome(
+          status: TaskStatus.completed,
+          summary: 'Found ${apps.where((a) => a['installed'] == true).length} installed AI app(s).',
+          stepLabel: 'Apps synced',
+        );
+      };
+    });
+    scheduler.registerRecoveryHandler('pc_status', (_) {
+      return (token, update) async {
+        update(0.4, 'Checking Windows PC Companion...');
+        final res = await bridge.pcCommand(action: 'system_status');
+        return TaskExecutionOutcome(
+          status: res['ok'] == true ? TaskStatus.completed : TaskStatus.failed,
+          summary: res['reason']?.toString() ?? (res['ok'] == true ? 'PC online' : 'PC offline'),
+          stepLabel: res['ok'] == true ? 'PC online' : 'PC unreachable',
+          errorMessage: res['ok'] == true ? '' : (res['reason']?.toString() ?? 'PC unreachable'),
+        );
+      };
+    });
   }
 
   final JarvisBridge bridge;
@@ -132,14 +174,14 @@ class AssistantOrchestrator extends ChangeNotifier {
         final prevPhase = _voice.phase;
         _voice = VoiceStatus.fromMap(event, previous: _voice);
         _safeNotify();
-        // Continuous Voice Call Mode: once TTS finishes speaking, gently re-arm mic.
+        // Continuous Voice Call Mode: once TTS finishes or errors, gently re-arm mic (no silent hang).
         if (_voiceCallMode &&
-            prevPhase == VoicePhase.speaking &&
-            _voice.phase == VoicePhase.idle &&
+            (prevPhase == VoicePhase.speaking && _voice.phase == VoicePhase.idle ||
+                prevPhase == VoicePhase.speaking && _voice.phase == VoicePhase.error) &&
             !_busy &&
             !_disposed) {
           unawaited(Future<void>.delayed(const Duration(milliseconds: 260), () {
-            if (_voiceCallMode && !_busy && _voice.phase == VoicePhase.idle && !_disposed) {
+            if (_voiceCallMode && !_busy && _voice.phase != VoicePhase.listening && !_disposed) {
               unawaited(handleMicButtonTap());
             }
           }));
@@ -314,7 +356,15 @@ class AssistantOrchestrator extends ChangeNotifier {
       final transcript = res['text']?.toString().trim() ?? '';
       if (transcript.isNotEmpty) {
         final low = transcript.toLowerCase();
-        if (_voiceCallMode && (low == 'stop' || low == 'bye' || low == 'end call' || transcript.contains('ఆపు'))) {
+        if (_voiceCallMode &&
+            (low == 'stop' ||
+                low == 'stop listening' ||
+                low == 'bye' ||
+                low == 'cancel' ||
+                low == 'end call' ||
+                transcript.contains('ఆపు') ||
+                transcript.contains('ఆపేయ్') ||
+                transcript.contains('బంద్ చెయ్'))) {
           _voiceCallMode = false;
           _voice = _voice.copyWith(phase: VoicePhase.idle);
           _appendLocalAssistant('Voice call ended.', badge: 'Ended');
@@ -562,6 +612,37 @@ class AssistantOrchestrator extends ChangeNotifier {
       );
       return;
     }
+    if (lower.contains('content pack') || lower.contains('social content') || lower.contains('captions')) {
+      final res = await tools.dispatch('generate_social_content_pack', {'objective': text});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Prepared draft content pack.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower.contains('pc status') || lower.contains('windows status') || lower.contains('check pc')) {
+      final res = await tools.dispatch('pc_status', {});
+      await _appendPersistedAssistant(
+        res.payload['ok'] == true
+            ? 'PC online: ${res.payload['os']} (${res.payload['disk_free_gb']} GB free).'
+            : (res.payload['reason']?.toString() ?? 'PC Companion unreachable.'),
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower.contains('dialog') || lower.contains('screen error')) {
+      final res = await tools.dispatch('detect_dialogs_and_errors', {});
+      await _appendPersistedAssistant(
+        res.payload['ok'] == true
+            ? 'Dialog active: ${res.payload['is_dialog']}. Errors: ${(res.payload['errors'] as List?)?.length ?? 0}.'
+            : (res.payload['reason']?.toString() ?? 'Could not inspect dialogs.'),
+        badge: res.payload['is_dialog'] == true ? 'Dialog found' : 'Screen checked',
+        speak: shouldSpeak,
+      );
+      return;
+    }
     if (lower.contains('adobe express')) {
       final res = await tools.dispatch('open_adobe_express_workflow', {'brief': text});
       await _appendPersistedAssistant(
@@ -802,6 +883,12 @@ ${memLines.isEmpty ? '(none yet)' : memLines}
     _safeNotify();
     if (speak) {
       await bridge.speak(text);
+    } else if (_voiceCallMode && !_disposed) {
+      unawaited(Future<void>.delayed(const Duration(milliseconds: 260), () {
+        if (_voiceCallMode && !_busy && _voice.phase != VoicePhase.listening && !_disposed) {
+          unawaited(handleMicButtonTap());
+        }
+      }));
     }
   }
 
@@ -826,9 +913,9 @@ ${memLines.isEmpty ? '(none yet)' : memLines}
   void dispose() {
     _disposed = true;
     _eventSub?.cancel();
-    scheduler.removeListener(notifyListeners);
-    delegation.removeListener(notifyListeners);
-    business.removeListener(notifyListeners);
+    scheduler.removeListener(_safeNotify);
+    delegation.removeListener(_safeNotify);
+    business.removeListener(_safeNotify);
     scheduler.dispose();
     delegation.dispose();
     business.dispose();

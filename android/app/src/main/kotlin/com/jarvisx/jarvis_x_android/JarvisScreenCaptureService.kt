@@ -256,6 +256,10 @@ class JarvisScreenCaptureService : Service() {
             "height" to captureHeight,
             "last_captured_at_ms" to lastCapturedAtMs,
             "has_cached_frame" to (cachedJpegBase64 != null),
+            "frame_hash" to lastFrameHashHex,
+            "frame_diff_score" to lastFrameDiffScore,
+            "frame_changed" to lastFrameChanged,
+            "secure_or_blank_frame" to lastFrameBlankOrSecure,
             "detail" to lastDetail,
         )
 
@@ -263,6 +267,21 @@ class JarvisScreenCaptureService : Service() {
             context.stopService(Intent(context, JarvisScreenCaptureService::class.java))
             tearDown("Screen sharing stopped.")
         }
+
+        @Volatile
+        private var lastFrameHash: LongArray? = null
+
+        @Volatile
+        private var lastFrameHashHex: String = ""
+
+        @Volatile
+        private var lastFrameDiffScore: Double = 0.0
+
+        @Volatile
+        private var lastFrameChanged: Boolean = true
+
+        @Volatile
+        private var lastFrameBlankOrSecure: Boolean = false
 
         @Synchronized
         private fun decodeAndCacheLatest(reader: ImageReader, quality: Int): Map<String, Any?>? {
@@ -283,6 +302,40 @@ class JarvisScreenCaptureService : Service() {
                 } else {
                     rawBitmap
                 }
+                val metrics = computeLumaGrid(cropped)
+                val prevGrid = lastFrameHash
+                val diffScore = if (prevGrid != null && prevGrid.size == metrics.grid.size) {
+                    var sum = 0.0
+                    for (i in prevGrid.indices) {
+                        sum += kotlin.math.abs(metrics.grid[i] - prevGrid[i]) / 255.0
+                    }
+                    sum / prevGrid.size.toDouble()
+                } else {
+                    1.0
+                }
+                lastFrameHash = metrics.grid
+                lastFrameHashHex = metrics.hex
+                lastFrameDiffScore = diffScore
+                lastFrameChanged = diffScore >= 0.015
+                lastFrameBlankOrSecure = metrics.mean < 2.0 && metrics.variance < 1.0
+
+                if (lastFrameBlankOrSecure) {
+                    clearCachedFrame()
+                    lastCapturedAtMs = System.currentTimeMillis()
+                    return mapOf(
+                        "ok" to false,
+                        "mime_type" to "image/jpeg",
+                        "base64" to null,
+                        "width" to cropped.width,
+                        "height" to cropped.height,
+                        "frame_hash" to metrics.hex,
+                        "frame_diff_score" to diffScore,
+                        "frame_changed" to lastFrameChanged,
+                        "secure_or_blank_frame" to true,
+                        "reason" to "Captured frame is blank or protected by FLAG_SECURE.",
+                    ).also { cropped.recycle() }
+                }
+
                 val baos = ByteArrayOutputStream()
                 cropped.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(45, 90), baos)
                 val w = cropped.width
@@ -299,12 +352,60 @@ class JarvisScreenCaptureService : Service() {
                     "base64" to encoded,
                     "width" to w,
                     "height" to h,
+                    "frame_hash" to metrics.hex,
+                    "frame_diff_score" to diffScore,
+                    "frame_changed" to lastFrameChanged,
+                    "secure_or_blank_frame" to false,
+                    "reason" to "Captured live screen frame.",
                 )
             } catch (e: Exception) {
                 mapOf("ok" to false, "reason" to "Frame decode failed: ${e.message ?: "unknown"}")
             } finally {
                 image.close()
             }
+        }
+
+        private class LumaMetrics(
+            val grid: LongArray,
+            val hex: String,
+            val mean: Double,
+            val variance: Double,
+        )
+
+        private fun computeLumaGrid(bitmap: Bitmap): LumaMetrics {
+            val gridSize = 8
+            val values = LongArray(gridSize * gridSize)
+            val w = bitmap.width.coerceAtLeast(1)
+            val h = bitmap.height.coerceAtLeast(1)
+            var sum = 0.0
+            var idx = 0
+            for (gy in 0 until gridSize) {
+                val py = ((gy + 0.5) * h / gridSize).toInt().coerceIn(0, h - 1)
+                for (gx in 0 until gridSize) {
+                    val px = ((gx + 0.5) * w / gridSize).toInt().coerceIn(0, w - 1)
+                    val color = bitmap.getPixel(px, py)
+                    val r = (color shr 16) and 0xFF
+                    val g = (color shr 8) and 0xFF
+                    val b = color and 0xFF
+                    val luma = ((r * 299 + g * 587 + b * 114) / 1000).toLong()
+                    values[idx++] = luma
+                    sum += luma.toDouble()
+                }
+            }
+            val mean = sum / values.size.toDouble()
+            var varSum = 0.0
+            for (v in values) {
+                val d = v.toDouble() - mean
+                varSum += d * d
+            }
+            val variance = varSum / values.size.toDouble()
+            var hashBits = 0L
+            for (i in 0 until min(values.size, 64)) {
+                if (values[i].toDouble() >= mean) {
+                    hashBits = hashBits or (1L shl i)
+                }
+            }
+            return LumaMetrics(values, java.lang.Long.toHexString(hashBits), mean, variance)
         }
 
         @Synchronized
@@ -376,6 +477,11 @@ class JarvisScreenCaptureService : Service() {
             paused = false
             captureWidth = 0
             captureHeight = 0
+            lastFrameHash = null
+            lastFrameHashHex = ""
+            lastFrameDiffScore = 0.0
+            lastFrameChanged = true
+            lastFrameBlankOrSecure = false
             lastDetail = if (detail.isNotEmpty()) detail else "Off"
             emitState()
         }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -27,6 +28,7 @@ abstract class JarvisBridge {
 
   Future<void> setAutomationPaused(bool paused);
   Future<Map<String, dynamic>> inspectScreen();
+  Future<Map<String, dynamic>> detectScreenDialogs();
   Future<Map<String, dynamic>> clickText(String text, {bool longClick = false});
   Future<Map<String, dynamic>> typeText(String target, String text);
   Future<Map<String, dynamic>> scroll(String direction);
@@ -70,13 +72,22 @@ abstract class JarvisBridge {
   Future<Map<String, dynamic>> controlMedia(String action);
   Future<Map<String, dynamic>> auditFourthwallStorefront(String url);
   Future<List<Map<String, dynamic>>> discoverAiApps();
+  Future<void> cancelPhoneAiSession();
   Future<Map<String, dynamic>> sendPromptToPhoneAiApp({
     required String appKey,
     required String prompt,
     int timeoutMs = 28000,
+    bool allowWebFallback = true,
   });
   Future<Map<String, dynamic>> scanRecentExports(int sinceEpochMs);
   Future<Map<String, dynamic>> fetchProductFromUrl(String url);
+  Future<Map<String, dynamic>> getPcConfig();
+  Future<Map<String, dynamic>> savePcConfig({required String url, String? token});
+  Future<Map<String, dynamic>> pcCommand({
+    required String action,
+    Map<String, dynamic> args = const {},
+    String? urlOverride,
+  });
 
   Future<AiConfigStatus> getAiConfig();
   Future<AiConfigStatus> saveGeminiApiKey(String apiKey);
@@ -257,6 +268,9 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   Future<Map<String, dynamic>> inspectScreen() => _invokeMap('inspectScreen');
 
   @override
+  Future<Map<String, dynamic>> detectScreenDialogs() => _invokeMap('detectScreenDialogs');
+
+  @override
   Future<Map<String, dynamic>> clickText(String text, {bool longClick = false}) =>
       _invokeMap('accessibilityClickText', {'text': text, 'longClick': longClick});
 
@@ -392,15 +406,22 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   }
 
   @override
+  Future<void> cancelPhoneAiSession() async {
+    await _channel.invokeMethod<void>('cancelPhoneAiSession');
+  }
+
+  @override
   Future<Map<String, dynamic>> sendPromptToPhoneAiApp({
     required String appKey,
     required String prompt,
     int timeoutMs = 28000,
+    bool allowWebFallback = true,
   }) {
     return _invokeMap('sendPromptToPhoneAiApp', {
       'appKey': appKey,
       'prompt': prompt,
       'timeoutMs': timeoutMs,
+      'allowWebFallback': allowWebFallback,
     });
   }
 
@@ -411,6 +432,28 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   @override
   Future<Map<String, dynamic>> fetchProductFromUrl(String url) =>
       _invokeMap('fetchProductFromUrl', {'url': url});
+
+  @override
+  Future<Map<String, dynamic>> getPcConfig() => _invokeMap('getPcConfig');
+
+  @override
+  Future<Map<String, dynamic>> savePcConfig({required String url, String? token}) =>
+      _invokeMap('savePcConfig', {
+        'url': url,
+        'token': ?token,
+      });
+
+  @override
+  Future<Map<String, dynamic>> pcCommand({
+    required String action,
+    Map<String, dynamic> args = const {},
+    String? urlOverride,
+  }) =>
+      _invokeMap('pcCommand', {
+        'action': action,
+        'argsJson': jsonEncode(args),
+        'url': ?urlOverride,
+      });
 
   @override
   Future<AiConfigStatus> getAiConfig() async {

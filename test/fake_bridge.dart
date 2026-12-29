@@ -481,13 +481,59 @@ class FakeJarvisBridge implements JarvisBridge {
       storedAiApps.map((m) => Map<String, dynamic>.from(m)).toList();
 
   @override
+  Future<Map<String, dynamic>> detectScreenDialogs() async => {
+        'ok': true,
+        'active_package': 'com.example.app',
+        'is_dialog': false,
+        'dialogs': <String>[],
+        'errors': <String>[],
+      };
+
+  @override
+  Future<void> cancelPhoneAiSession() async {
+    calls.add('cancelPhoneAiSession');
+  }
+
+  @override
   Future<Map<String, dynamic>> sendPromptToPhoneAiApp({
     required String appKey,
     required String prompt,
     int timeoutMs = 28000,
+    bool allowWebFallback = true,
   }) async {
-    calls.add('phoneAi:$appKey');
+    calls.add('phoneAi:$appKey:$allowWebFallback');
     return Map<String, dynamic>.from(phoneAiResult);
+  }
+
+  String pcUrl = '';
+  bool pcHasToken = false;
+  Map<String, dynamic> pcCommandResult = {
+    'ok': true,
+    'os': 'Windows',
+    'disk_free_gb': 120.5,
+  };
+
+  @override
+  Future<Map<String, dynamic>> getPcConfig() async => {
+        'url': pcUrl,
+        'has_token': pcHasToken,
+      };
+
+  @override
+  Future<Map<String, dynamic>> savePcConfig({required String url, String? token}) async {
+    pcUrl = url;
+    if (token != null) pcHasToken = token.trim().isNotEmpty;
+    return {'ok': true, 'url': pcUrl, 'has_token': pcHasToken};
+  }
+
+  @override
+  Future<Map<String, dynamic>> pcCommand({
+    required String action,
+    Map<String, dynamic> args = const {},
+    String? urlOverride,
+  }) async {
+    calls.add('pc:$action');
+    return Map<String, dynamic>.from(pcCommandResult);
   }
 
   @override

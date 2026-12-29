@@ -13,6 +13,13 @@ class TaskCancelledException implements Exception {
   String toString() => message;
 }
 
+typedef TaskWorkFn = Future<TaskExecutionOutcome> Function(
+  TaskControlToken token,
+  void Function(double progress, String step, {TaskStatus? status}) update,
+);
+
+typedef TaskRecoveryFactory = TaskWorkFn Function(AssistantTask task);
+
 /// Per-task cooperative execution token supporting real pause, resume, and cancel.
 class TaskControlToken {
   bool _paused = false;
@@ -53,42 +60,94 @@ class TaskControlToken {
   }
 }
 
-/// Serializes exclusive hardware resources (SCREEN, MIC, AUDIO) while letting
-/// independent tasks (network research, storefront fetching, drafting) run
-/// concurrently without colliding.
+class _QueuedJob {
+  _QueuedJob({
+    required this.taskId,
+    required this.token,
+    required this.priority,
+    required this.dependsOn,
+    required this.resource,
+    required this.work,
+    required this.seq,
+  });
+
+  final String taskId;
+  final TaskControlToken token;
+  final TaskPriority priority;
+  final List<String> dependsOn;
+  final DeviceResource? resource;
+  final TaskWorkFn work;
+  final int seq;
+}
+
+/// Real concurrent task scheduler supporting:
+/// - Priority queue (high > normal > low) with FIFO tie-breaking.
+/// - Dependency DAG (`dependsOn`) with automatic dependency-failure isolation.
+/// - Per-hardware-resource mutual exclusion (SCREEN, MIC, AUDIO, NETWORK).
+/// - Max concurrency cap so independent jobs never exhaust device/DB pools.
+/// - Automatic retry with backoff on transient exceptions (`maxRetries`).
+/// - Recovery handler registry so interrupted/failed tasks loaded after restart
+///   can genuinely be retried or resumed instead of silently no-oping.
+/// - Cooperative pause, resume, cancel (propagating cancel to PhoneNativeAiBridge).
 class ResourceScheduler extends ChangeNotifier {
-  ResourceScheduler(this._bridge);
+  ResourceScheduler(this._bridge, {this.maxConcurrent = 4});
 
   final JarvisBridge _bridge;
+  final int maxConcurrent;
   final Map<String, AssistantTask> _tasks = {};
   final Map<String, TaskControlToken> _tokens = {};
-  final Map<DeviceResource, Future<void>> _locks = {};
+  final Map<String, TaskRecoveryFactory> _recoveryHandlers = {};
+  final List<_QueuedJob> _pending = [];
+  final Set<DeviceResource> _busyResources = {};
+  final Set<String> _runningIds = {};
   int _seq = 0;
+  bool _disposed = false;
+  bool _pumping = false;
 
   List<AssistantTask> get tasks {
     final list = _tasks.values.toList();
-    list.sort((a, b) => (b.updatedAt ?? '').compareTo(a.updatedAt ?? ''));
+    list.sort((a, b) {
+      final pw = b.priority.weight.compareTo(a.priority.weight);
+      if (a.status.isActive && b.status.isActive && pw != 0) return pw;
+      return (b.updatedAt ?? '').compareTo(a.updatedAt ?? '');
+    });
     return list;
   }
 
   List<AssistantTask> get activeTasks =>
       tasks.where((t) => t.status.isActive).toList();
 
+  void registerRecoveryHandler(String recoveryKey, TaskRecoveryFactory factory) {
+    _recoveryHandlers[recoveryKey] = factory;
+  }
+
+  bool canRetryTask(AssistantTask task) {
+    if (task.status != TaskStatus.failed && task.status != TaskStatus.paused) {
+      return false;
+    }
+    if (_tokens.containsKey(task.id)) return true;
+    return task.recoveryKey != null && _recoveryHandlers.containsKey(task.recoveryKey);
+  }
+
   Future<void> loadPersisted() async {
     final rows = await _bridge.listTasks(limit: 50);
     for (final row in rows) {
-      // Mark interrupted in-flight tasks from previous process death honestly.
-      final recovered = (row.status == TaskStatus.running ||
-              row.status == TaskStatus.planning ||
-              row.status == TaskStatus.verifying)
+      final isInFlight = row.status == TaskStatus.running ||
+          row.status == TaskStatus.planning ||
+          row.status == TaskStatus.verifying ||
+          row.status == TaskStatus.queued;
+      final recoverable = row.recoveryKey != null && _recoveryHandlers.containsKey(row.recoveryKey);
+      final recovered = isInFlight
           ? row.copyWith(
               status: TaskStatus.paused,
-              stepLabel: 'Paused after app restart — tap Retry or Cancel.',
+              stepLabel: recoverable
+                  ? 'Interrupted on restart — tap Retry to continue.'
+                  : 'Interrupted on restart — tap Cancel or re-run command.',
             )
           : row;
       _tasks[recovered.id] = recovered;
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<AssistantTask> createExternalTask({
@@ -98,6 +157,7 @@ class ResourceScheduler extends ChangeNotifier {
     required String summary,
     required int startedAtMs,
     String verificationNote = '',
+    TaskPriority priority = TaskPriority.normal,
   }) async {
     final id = 'task_${DateTime.now().millisecondsSinceEpoch}_${++_seq}';
     final now = DateTime.now().toUtc().toIso8601String();
@@ -109,6 +169,7 @@ class ResourceScheduler extends ChangeNotifier {
       summary: summary,
       progress: 0.5,
       stepLabel: 'Waiting for export in $externalTool',
+      priority: priority,
       externalWorkflowTool: externalTool,
       workflowStartedAtMs: startedAtMs,
       verificationNote: verificationNote,
@@ -127,6 +188,7 @@ class ResourceScheduler extends ChangeNotifier {
     required String stepLabel,
     bool requiresApproval = false,
     String policyCategory = 'CATEGORY_C_SENSITIVE_WRITE',
+    TaskPriority priority = TaskPriority.high,
   }) async {
     final now = DateTime.now().toUtc().toIso8601String();
     final task = AssistantTask(
@@ -137,6 +199,7 @@ class ResourceScheduler extends ChangeNotifier {
       summary: summary,
       progress: 0.4,
       stepLabel: stepLabel,
+      priority: priority,
       requiresApproval: requiresApproval,
       policyCategory: policyCategory,
       createdAt: now,
@@ -164,6 +227,7 @@ class ResourceScheduler extends ChangeNotifier {
         updated++;
       }
     }
+    _pump();
     return updated;
   }
 
@@ -171,46 +235,128 @@ class ResourceScheduler extends ChangeNotifier {
     required String title,
     required String assignedAgent,
     DeviceResource? exclusiveResource,
+    TaskPriority priority = TaskPriority.normal,
+    List<String> dependsOn = const [],
+    int maxRetries = 1,
+    String? recoveryKey,
+    Map<String, dynamic> recoveryPayload = const {},
     String summary = '',
-    required Future<TaskExecutionOutcome> Function(
-      TaskControlToken token,
-      void Function(double progress, String step, {TaskStatus? status}) update,
-    ) work,
+    required TaskWorkFn work,
   }) async {
     final id = 'task_${DateTime.now().millisecondsSinceEpoch}_${++_seq}';
     final now = DateTime.now().toUtc().toIso8601String();
     final token = TaskControlToken();
     _tokens[id] = token;
 
+    final waitingReason = dependsOn.isNotEmpty
+        ? 'Waiting for dependencies...'
+        : (exclusiveResource != null ? 'Waiting for ${exclusiveResource.name}...' : 'Queued...');
+
     final initial = AssistantTask(
       id: id,
       title: title,
-      status: exclusiveResource != null ? TaskStatus.queued : TaskStatus.running,
+      status: TaskStatus.queued,
       assignedAgent: assignedAgent,
       summary: summary,
       progress: 0.05,
-      stepLabel: exclusiveResource != null
-          ? 'Waiting for ${exclusiveResource.name}...'
-          : 'Starting...',
+      stepLabel: waitingReason,
       resource: exclusiveResource,
+      priority: priority,
+      dependsOn: dependsOn,
+      maxRetries: maxRetries,
+      recoveryKey: recoveryKey,
+      recoveryPayload: recoveryPayload,
       createdAt: now,
       updatedAt: now,
     );
     await _commit(initial);
 
-    unawaited(_execute(id, token, exclusiveResource, work));
-    return initial;
+    _pending.add(
+      _QueuedJob(
+        taskId: id,
+        token: token,
+        priority: priority,
+        dependsOn: dependsOn,
+        resource: exclusiveResource,
+        work: work,
+        seq: _seq,
+      ),
+    );
+    _pump();
+    return _tasks[id] ?? initial;
   }
 
-  Future<void> _execute(
-    String id,
-    TaskControlToken token,
-    DeviceResource? resource,
-    Future<TaskExecutionOutcome> Function(
-      TaskControlToken token,
-      void Function(double progress, String step, {TaskStatus? status}) update,
-    ) work,
-  ) async {
+  void _pump() {
+    if (_pumping || _disposed) return;
+    _pumping = true;
+    try {
+      // Fail jobs cleanly if any prerequisite failed or was cancelled (failure isolation).
+      var changed = true;
+      while (changed) {
+        changed = false;
+        for (final job in List<_QueuedJob>.from(_pending)) {
+          if (job.token.isCancelled) {
+            _pending.remove(job);
+            _tokens.remove(job.taskId);
+            changed = true;
+            continue;
+          }
+          final failedDep = job.dependsOn.where((depId) {
+            final d = _tasks[depId];
+            return d != null && (d.status == TaskStatus.failed || d.status == TaskStatus.cancelled);
+          }).firstOrNull;
+          if (failedDep != null) {
+            _pending.remove(job);
+            _tokens.remove(job.taskId);
+            final cur = _tasks[job.taskId];
+            if (cur != null && !cur.status.isTerminal) {
+              unawaited(_commit(cur.copyWith(
+                status: TaskStatus.failed,
+                stepLabel: 'Dependency failed',
+                errorMessage: 'Prerequisite task ($failedDep) did not complete.',
+                updatedAt: DateTime.now().toUtc().toIso8601String(),
+              )));
+            }
+            changed = true;
+          }
+        }
+      }
+
+      if (_runningIds.length >= maxConcurrent) return;
+
+      _pending.sort((a, b) {
+        final pw = b.priority.weight.compareTo(a.priority.weight);
+        if (pw != 0) return pw;
+        return a.seq.compareTo(b.seq);
+      });
+
+      final launchable = <_QueuedJob>[];
+      final reserved = Set<DeviceResource>.from(_busyResources);
+      for (final job in _pending) {
+        if (_runningIds.length + launchable.length >= maxConcurrent) break;
+        if (job.token.isPaused) continue;
+        final depsMet = job.dependsOn.every((depId) => _tasks[depId]?.status == TaskStatus.completed);
+        if (!depsMet) continue;
+        if (job.resource != null && reserved.contains(job.resource)) continue;
+        if (job.resource != null) reserved.add(job.resource!);
+        launchable.add(job);
+      }
+
+      for (final job in launchable) {
+        _pending.remove(job);
+        _runningIds.add(job.taskId);
+        if (job.resource != null) _busyResources.add(job.resource!);
+        unawaited(_executeJob(job));
+      }
+    } finally {
+      _pumping = false;
+    }
+  }
+
+  Future<void> _executeJob(_QueuedJob job) async {
+    final id = job.taskId;
+    final token = job.token;
+
     void update(double progress, String step, {TaskStatus? status}) {
       final cur = _tasks[id];
       if (cur == null || cur.status.isTerminal || token.isCancelled) return;
@@ -222,22 +368,58 @@ class ResourceScheduler extends ChangeNotifier {
         updatedAt: DateTime.now().toUtc().toIso8601String(),
       );
       _tasks[id] = next;
-      notifyListeners();
+      _safeNotify();
       unawaited(_bridge.upsertTask(next));
     }
 
     try {
       await token.checkpoint();
-      if (resource != null) {
-        await _withResourceLock(resource, () async {
+      update(
+        0.15,
+        job.resource != null ? 'Acquired ${job.resource!.name}' : 'Running...',
+        status: TaskStatus.running,
+      );
+
+      final curInitial = _tasks[id];
+      final maxAttempts = (curInitial?.maxRetries ?? 1) + 1;
+      TaskExecutionOutcome? finalOutcome;
+      Object? lastError;
+
+      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
           await token.checkpoint();
-          update(0.2, 'Acquired ${resource.name}', status: TaskStatus.running);
-          final outcome = await work(token, update);
-          await _applyOutcome(id, outcome);
-        });
+          finalOutcome = await job.work(token, update);
+          break;
+        } on TaskCancelledException {
+          rethrow;
+        } catch (err) {
+          lastError = err;
+          if (attempt < maxAttempts) {
+            final cur = _tasks[id];
+            if (cur != null && !cur.status.isTerminal) {
+              await _commit(cur.copyWith(
+                retryCount: attempt,
+                stepLabel: 'Retrying ($attempt/${maxAttempts - 1}) after error...',
+                updatedAt: DateTime.now().toUtc().toIso8601String(),
+              ));
+            }
+            await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
+          }
+        }
+      }
+
+      if (finalOutcome != null) {
+        await _applyOutcome(id, finalOutcome);
       } else {
-        final outcome = await work(token, update);
-        await _applyOutcome(id, outcome);
+        final cur = _tasks[id];
+        if (cur != null && !cur.status.isTerminal) {
+          await _commit(cur.copyWith(
+            status: TaskStatus.failed,
+            stepLabel: 'Failed after $maxAttempts attempt(s)',
+            errorMessage: lastError?.toString() ?? 'Unknown error',
+            updatedAt: DateTime.now().toUtc().toIso8601String(),
+          ));
+        }
       }
     } on TaskCancelledException catch (e) {
       final cur = _tasks[id];
@@ -248,18 +430,11 @@ class ResourceScheduler extends ChangeNotifier {
           updatedAt: DateTime.now().toUtc().toIso8601String(),
         ));
       }
-    } catch (e) {
-      final cur = _tasks[id];
-      if (cur != null) {
-        await _commit(cur.copyWith(
-          status: TaskStatus.failed,
-          stepLabel: 'Failed',
-          errorMessage: e.toString(),
-          updatedAt: DateTime.now().toUtc().toIso8601String(),
-        ));
-      }
     } finally {
+      _runningIds.remove(id);
+      if (job.resource != null) _busyResources.remove(job.resource);
       _tokens.remove(id);
+      _pump();
     }
   }
 
@@ -277,18 +452,6 @@ class ResourceScheduler extends ChangeNotifier {
     ));
   }
 
-  Future<void> _withResourceLock(DeviceResource resource, Future<void> Function() body) async {
-    final previous = _locks[resource] ?? Future<void>.value();
-    final completer = Completer<void>();
-    _locks[resource] = completer.future;
-    await previous;
-    try {
-      await body();
-    } finally {
-      completer.complete();
-    }
-  }
-
   Future<void> pauseTask(String id) async {
     final token = _tokens[id];
     final cur = _tasks[id];
@@ -301,18 +464,55 @@ class ResourceScheduler extends ChangeNotifier {
     ));
   }
 
-  Future<void> resumeTask(String id) async {
-    final token = _tokens[id];
+  Future<bool> resumeTask(String id) async {
     final cur = _tasks[id];
-    if (cur == null || cur.status != TaskStatus.paused) return;
+    if (cur == null || cur.status != TaskStatus.paused) return false;
+    final token = _tokens[id];
     if (token != null) {
       token.resume();
       await _commit(cur.copyWith(
-        status: TaskStatus.running,
-        stepLabel: 'Resuming...',
+        status: _runningIds.contains(id) ? TaskStatus.running : TaskStatus.queued,
+        stepLabel: _runningIds.contains(id) ? 'Resuming...' : 'Queued...',
         updatedAt: DateTime.now().toUtc().toIso8601String(),
       ));
+      _pump();
+      return true;
     }
+    return retryTask(id);
+  }
+
+  /// Retries an interrupted or failed task using its registered recovery handler.
+  Future<bool> retryTask(String id) async {
+    final cur = _tasks[id];
+    if (cur == null || _runningIds.contains(id)) return false;
+    final key = cur.recoveryKey;
+    final factory = key != null ? _recoveryHandlers[key] : null;
+    if (factory == null) return false;
+
+    final token = TaskControlToken();
+    _tokens[id] = token;
+    final work = factory(cur);
+    await _commit(cur.copyWith(
+      status: TaskStatus.queued,
+      progress: 0.05,
+      stepLabel: 'Retrying...',
+      errorMessage: '',
+      retryCount: cur.retryCount + 1,
+      updatedAt: DateTime.now().toUtc().toIso8601String(),
+    ));
+    _pending.add(
+      _QueuedJob(
+        taskId: id,
+        token: token,
+        priority: cur.priority,
+        dependsOn: cur.dependsOn,
+        resource: cur.resource,
+        work: work,
+        seq: ++_seq,
+      ),
+    );
+    _pump();
+    return true;
   }
 
   Future<void> cancelTask(String id) async {
@@ -320,11 +520,16 @@ class ResourceScheduler extends ChangeNotifier {
     final cur = _tasks[id];
     if (cur == null || cur.status.isTerminal) return;
     token?.cancel();
+    _pending.removeWhere((j) => j.taskId == id);
+    if (cur.resource == DeviceResource.screen || cur.assignedAgent.contains('ai_to_ai')) {
+      unawaited(_bridge.cancelPhoneAiSession());
+    }
     await _commit(cur.copyWith(
       status: TaskStatus.cancelled,
       stepLabel: 'Cancelled by user',
       updatedAt: DateTime.now().toUtc().toIso8601String(),
     ));
+    _pump();
   }
 
   Future<void> markTaskStatus(
@@ -345,12 +550,27 @@ class ResourceScheduler extends ChangeNotifier {
       progress: progress,
       updatedAt: DateTime.now().toUtc().toIso8601String(),
     ));
+    _pump();
   }
 
   Future<void> _commit(AssistantTask task) async {
     _tasks[task.id] = task;
-    notifyListeners();
+    _safeNotify();
     await _bridge.upsertTask(task);
+  }
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    for (final t in _tokens.values) {
+      t.cancel();
+    }
+    _pending.clear();
+    super.dispose();
   }
 }
 
