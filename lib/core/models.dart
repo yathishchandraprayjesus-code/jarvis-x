@@ -99,6 +99,8 @@ class AssistantTask {
     this.maxRetries = 1,
     this.recoveryKey,
     this.recoveryPayload = const {},
+    this.dedupeKey,
+    this.waitingForPermission,
     this.requiresApproval = false,
     this.approved = false,
     this.policyCategory = 'CATEGORY_A_ROUTINE',
@@ -124,6 +126,8 @@ class AssistantTask {
   final int maxRetries;
   final String? recoveryKey;
   final Map<String, dynamic> recoveryPayload;
+  final String? dedupeKey;
+  final String? waitingForPermission;
   final bool requiresApproval;
   final bool approved;
   final String policyCategory;
@@ -148,6 +152,9 @@ class AssistantTask {
     int? maxRetries,
     String? recoveryKey,
     Map<String, dynamic>? recoveryPayload,
+    String? dedupeKey,
+    String? waitingForPermission,
+    bool clearWaitingPermission = false,
     bool? requiresApproval,
     bool? approved,
     String? policyCategory,
@@ -172,6 +179,8 @@ class AssistantTask {
       maxRetries: maxRetries ?? this.maxRetries,
       recoveryKey: recoveryKey ?? this.recoveryKey,
       recoveryPayload: recoveryPayload ?? this.recoveryPayload,
+      dedupeKey: dedupeKey ?? this.dedupeKey,
+      waitingForPermission: clearWaitingPermission ? null : (waitingForPermission ?? this.waitingForPermission),
       requiresApproval: requiresApproval ?? this.requiresApproval,
       approved: approved ?? this.approved,
       policyCategory: policyCategory ?? this.policyCategory,
@@ -194,6 +203,8 @@ class AssistantTask {
       'max_retries': maxRetries,
       if (recoveryKey != null) 'recovery_key': recoveryKey,
       if (recoveryPayload.isNotEmpty) 'recovery_payload': recoveryPayload,
+      if (dedupeKey != null) 'dedupe_key': dedupeKey,
+      if (waitingForPermission != null) 'waiting_for_permission': waitingForPermission,
       if (resource != null) 'resource': resource!.name,
       if (errorMessage.isNotEmpty) 'error_message': errorMessage,
       if (externalWorkflowTool != null) 'external_tool': externalWorkflowTool,
@@ -251,6 +262,8 @@ class AssistantTask {
       maxRetries: (cp['max_retries'] as num?)?.toInt() ?? 1,
       recoveryKey: cp['recovery_key']?.toString(),
       recoveryPayload: recPayload,
+      dedupeKey: cp['dedupe_key']?.toString(),
+      waitingForPermission: cp['waiting_for_permission']?.toString(),
       requiresApproval: map['requires_approval'] == true || map['requires_approval'] == 1,
       approved: map['approved'] == true || map['approved'] == 1,
       policyCategory: map['policy_category']?.toString() ?? 'CATEGORY_A_ROUTINE',

@@ -51,6 +51,17 @@ void main() {
     expect(find.text('Save PC'), findsOneWidget);
     expect(find.text('Test PC'), findsOneWidget);
 
+    await tester.scrollUntilVisible(
+      find.text('Evolution & Self-Diagnosis'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(find.text('Diagnose'), findsOneWidget);
+    expect(find.text('Checkpoint'), findsOneWidget);
+
     Navigator.of(tester.element(find.byType(BottomSheet))).pop();
     await tester.pumpAndSettle();
 
@@ -73,6 +84,13 @@ void main() {
       'checkpoint_json':
           '{"stage":"working","review_summary":"2 verified, 1 awaiting","steps":[{"id":"audit","title":"Inspect storefront","target_tool":"audit","status":"VERIFIED","output_summary":"HTTP 200","verified":true}]}',
     });
+    bridge.storedAutomations.add({
+      'id': 'auto_1',
+      'name': 'Daily storefront check',
+      'trigger_type': 'on_resume',
+      'command': 'audit storefront',
+      'is_active': true,
+    });
 
     await tester.pumpWidget(JarvisXApp(bridgeOverride: bridge));
     await tester.pumpAndSettle();
@@ -84,5 +102,6 @@ void main() {
     expect(find.text('GRACE OF LORD Marketing'), findsOneWidget);
     expect(find.text('Working'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Automations'), findsOneWidget);
   });
 }

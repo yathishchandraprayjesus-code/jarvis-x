@@ -143,6 +143,16 @@ abstract class JarvisBridge {
     required String status,
   });
   Future<List<String>> listResolvedApprovalIds();
+  Future<String> upsertAutomation({
+    required String id,
+    required String name,
+    required String triggerType,
+    required String command,
+    bool isActive = true,
+  });
+  Future<List<Map<String, dynamic>>> listAutomations({int limit = 30});
+  Future<bool> deleteAutomation(String id);
+  Future<void> recordAutomationRun(String id);
   Future<void> insertAuditLog(String action, String actor, String detail);
   Future<Map<String, dynamic>> dbStats();
 }
@@ -679,6 +689,40 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   Future<List<String>> listResolvedApprovalIds() async {
     final raw = await _channel.invokeMethod<List<dynamic>>('listResolvedApprovalIds') ?? [];
     return raw.map((e) => e.toString()).toList();
+  }
+
+  @override
+  Future<String> upsertAutomation({
+    required String id,
+    required String name,
+    required String triggerType,
+    required String command,
+    bool isActive = true,
+  }) async {
+    return await _channel.invokeMethod<String>('upsertAutomation', {
+          'id': id,
+          'name': name,
+          'triggerType': triggerType,
+          'command': command,
+          'isActive': isActive,
+        }) ??
+        id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listAutomations({int limit = 30}) async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('listAutomations', {'limit': limit}) ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<bool> deleteAutomation(String id) async {
+    return await _channel.invokeMethod<bool>('deleteAutomation', {'id': id}) ?? false;
+  }
+
+  @override
+  Future<void> recordAutomationRun(String id) async {
+    await _channel.invokeMethod<void>('recordAutomationRun', {'id': id});
   }
 
   @override

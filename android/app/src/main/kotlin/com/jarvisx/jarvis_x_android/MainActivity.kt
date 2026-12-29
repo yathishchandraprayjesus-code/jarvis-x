@@ -387,6 +387,21 @@ class MainActivity : FlutterActivity() {
                 true
             }
             "listResolvedApprovalIds" -> runDb(result) { db.listResolvedApprovalIds() }
+            "upsertAutomation" -> runDb(result) {
+                db.upsertAutomation(
+                    id = call.argument<String>("id").orEmpty(),
+                    name = call.argument<String>("name").orEmpty(),
+                    triggerType = call.argument<String>("triggerType") ?: "on_resume",
+                    command = call.argument<String>("command").orEmpty(),
+                    isActive = call.argument<Boolean>("isActive") ?: true,
+                )
+            }
+            "listAutomations" -> runDb(result) { db.listAutomations(call.argument<Int>("limit") ?: 30) }
+            "deleteAutomation" -> runDb(result) { db.deleteAutomation(call.argument<String>("id").orEmpty()) }
+            "recordAutomationRun" -> runDb(result) {
+                db.recordAutomationRun(call.argument<String>("id").orEmpty())
+                true
+            }
             "insertAuditLog" -> runDb(result) {
                 db.insertAuditLog(
                     call.argument<String>("action").orEmpty(),

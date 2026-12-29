@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'authorization_policy.dart';
 import 'business_workspace.dart';
 import 'delegation_engine.dart';
+import 'evolution_engine.dart';
 import 'models.dart';
 import 'native_bridge.dart';
 import 'resource_scheduler.dart';
@@ -29,6 +31,7 @@ class ToolDispatchResult {
 ///    NEVER silently fall back to an internal generator.
 /// 3. Fourthwall business audits report ONLY real observed data (never fake sales/orders).
 /// 4. Routine actions run directly; sensitive writes persist approval state in SQLite.
+/// 5. Every dispatch records real timing/outcome telemetry into EvolutionEngine.
 class JarvisToolRegistry {
   JarvisToolRegistry({
     required this.bridge,
@@ -36,6 +39,7 @@ class JarvisToolRegistry {
     required this.policy,
     required this.delegation,
     required this.business,
+    this.evolution,
   });
 
   final JarvisBridge bridge;
@@ -43,6 +47,7 @@ class JarvisToolRegistry {
   final AuthorizationPolicy policy;
   final DelegationEngine delegation;
   final BusinessWorkspace business;
+  final EvolutionEngine? evolution;
 
   String declarationsJson() => jsonEncode(_declarations);
 
@@ -877,6 +882,92 @@ class JarvisToolRegistry {
           payload: res,
           statusBadge: res['ok'] == true ? 'PC workflow done' : 'PC workflow partial',
         );
+
+      case 'run_self_diagnosis':
+        final evo = evolution;
+        if (evo == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'EvolutionEngine unavailable.'},
+          );
+        }
+        final perms = await bridge.getPermissionsSnapshot();
+        final aiApps = await bridge.listAppCapabilities();
+        final proposals = evo.diagnose(
+          tasks: scheduler.tasks,
+          permissions: perms,
+          aiApps: aiApps,
+        );
+        return ToolDispatchResult(
+          payload: {
+            ...evo.summaryMap(),
+            'proposals': proposals.map((p) => p.toJson()).toList(),
+            'reason':
+                'Diagnosis complete: ${evo.totalRuns} run(s), ${(evo.overallSuccessRate * 100).toStringAsFixed(0)}% success rate, ${proposals.length} proposal(s).',
+          },
+          statusBadge: proposals.isEmpty ? 'Healthy' : '${proposals.length} proposals',
+        );
+
+      case 'create_evolution_checkpoint':
+        final evo = evolution;
+        if (evo == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'EvolutionEngine unavailable.'},
+          );
+        }
+        final cp = await evo.createCheckpoint(args['label']?.toString() ?? 'Manual checkpoint');
+        return ToolDispatchResult(
+          payload: {'ok': true, 'checkpoint': cp.toJson(), 'reason': 'Saved evolution checkpoint "${cp.label}".'},
+          statusBadge: 'Checkpoint saved',
+        );
+
+      case 'compare_evolution_checkpoint':
+        final evo = evolution;
+        if (evo == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'EvolutionEngine unavailable.'},
+          );
+        }
+        final cmp = evo.compareWithCheckpoint(args['checkpoint_id']?.toString() ?? '');
+        return ToolDispatchResult(
+          payload: cmp,
+          statusBadge: cmp['recommendation']?.toString(),
+        );
+
+      case 'rollback_evolution_checkpoint':
+        final evo = evolution;
+        if (evo == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'EvolutionEngine unavailable.'},
+          );
+        }
+        final ok = await evo.rollbackToCheckpoint(args['checkpoint_id']?.toString() ?? '');
+        return ToolDispatchResult(
+          payload: {
+            'ok': ok,
+            'reason': ok ? 'Rolled back adaptive strategy weights safely.' : 'Checkpoint not found.',
+          },
+          statusBadge: ok ? 'Rolled back' : null,
+        );
+
+      case 'schedule_automation':
+        final autoId = await bridge.upsertAutomation(
+          id: 'auto_${DateTime.now().millisecondsSinceEpoch}',
+          name: args['name']?.toString() ?? 'Scheduled task',
+          triggerType: args['trigger_type']?.toString() ?? 'manual',
+          command: args['command']?.toString() ?? '',
+        );
+        return ToolDispatchResult(
+          payload: {'ok': true, 'id': autoId, 'reason': 'Saved automation "${args['name']}".'},
+          statusBadge: 'Scheduled',
+        );
+
+      case 'list_automations':
+        final rows = await bridge.listAutomations(limit: 30);
+        return ToolDispatchResult(payload: {'ok': true, 'count': rows.length, 'automations': rows});
+
+      case 'delete_automation':
+        final removed = await bridge.deleteAutomation(args['id']?.toString() ?? '');
+        return ToolDispatchResult(payload: {'ok': removed});
 
       case 'save_memory':
         final id = await bridge.saveMemory(

@@ -226,6 +226,16 @@ def execute_command(action: str, args: dict[str, Any]) -> dict[str, Any]:
             "total_steps": len(steps),
             "results": results,
         }
+    if action == "evolution_check_guard":
+        paths = args.get("paths", [])
+        if not isinstance(paths, list):
+            return {"ok": False, "reason": "paths must be a list of file paths."}
+        try:
+            import evolution_runner  # local sibling module
+
+            return evolution_runner.check_paths_guard([str(p) for p in paths])
+        except Exception as err:
+            return {"ok": False, "reason": f"Guard check failed: {err}"}
     return {"ok": False, "reason": f"Unsupported action: {action}"}
 
 

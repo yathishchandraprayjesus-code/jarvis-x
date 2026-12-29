@@ -619,6 +619,69 @@ class JarvisDatabase(context: Context) :
         return ids
     }
 
+    fun upsertAutomation(
+        id: String,
+        name: String,
+        triggerType: String,
+        command: String,
+        isActive: Boolean = true,
+    ): String {
+        val safeId = id.ifBlank { "auto_${UUID.randomUUID()}" }
+        val now = utcNow()
+        val existingRunCount = readableDatabase.rawQuery(
+            "SELECT run_count, created_at FROM automations WHERE id = ? LIMIT 1",
+            arrayOf(safeId),
+        ).use { c ->
+            if (c.moveToFirst()) c.getInt(0) to c.getString(1) else 0 to now
+        }
+        val cv = ContentValues().apply {
+            put("id", safeId)
+            put("name", name.take(120))
+            put("trigger_type", triggerType.take(40))
+            put("command", command.take(500))
+            put("is_active", if (isActive) 1 else 0)
+            put("run_count", existingRunCount.first)
+            put("created_at", existingRunCount.second)
+        }
+        writableDatabase.insertWithOnConflict("automations", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return safeId
+    }
+
+    fun listAutomations(limit: Int = 30): List<Map<String, Any?>> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val rows = mutableListOf<Map<String, Any?>>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, trigger_type, command, is_active, run_count, last_run_at, created_at FROM automations ORDER BY created_at DESC LIMIT ?",
+            arrayOf(safeLimit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                rows.add(
+                    mapOf(
+                        "id" to c.getString(0),
+                        "name" to c.getString(1),
+                        "trigger_type" to c.getString(2),
+                        "command" to c.getString(3),
+                        "is_active" to (c.getInt(4) == 1),
+                        "run_count" to c.getInt(5),
+                        "last_run_at" to c.getString(6),
+                        "created_at" to c.getString(7),
+                    )
+                )
+            }
+        }
+        return rows
+    }
+
+    fun deleteAutomation(id: String): Boolean =
+        writableDatabase.delete("automations", "id = ?", arrayOf(id)) > 0
+
+    fun recordAutomationRun(id: String) {
+        writableDatabase.execSQL(
+            "UPDATE automations SET run_count = run_count + 1, last_run_at = ? WHERE id = ?",
+            arrayOf(utcNow(), id),
+        )
+    }
+
     companion object {
         const val DB_NAME = "jarvis_x_standalone.db"
         const val DB_VERSION = 2

@@ -110,6 +110,26 @@ class TasksSheet extends StatelessWidget {
                               child: _TaskCard(task: t, orchestrator: orchestrator),
                             ),
                         ],
+                        if (orchestrator.automations.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Automations',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final a in orchestrator.automations)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                '• ${a['name']} (${a['trigger_type']}): ${a['command']}',
+                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+                              ),
+                            ),
+                        ],
                       ],
                     ),
                   ),

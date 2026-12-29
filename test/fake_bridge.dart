@@ -407,15 +407,74 @@ class FakeJarvisBridge implements JarvisBridge {
     settings[key] = value;
   }
 
-  @override
-  Future<String> saveMemory(String keyName, String content, {String memoryType = 'general'}) async =>
-      'mem_1';
+  final Map<String, Map<String, dynamic>> storedMemories = {};
+  final List<Map<String, dynamic>> storedAutomations = [];
 
   @override
-  Future<List<Map<String, dynamic>>> searchMemories(String query, {int limit = 20}) async => [];
+  Future<String> saveMemory(String keyName, String content, {String memoryType = 'general'}) async {
+    final id = 'mem_${keyName.toLowerCase()}';
+    storedMemories[keyName.toLowerCase()] = {
+      'id': id,
+      'key_name': keyName,
+      'content': content,
+      'memory_type': memoryType,
+    };
+    return id;
+  }
 
   @override
-  Future<bool> deleteMemory(String id) async => true;
+  Future<List<Map<String, dynamic>>> searchMemories(String query, {int limit = 20}) async {
+    final q = query.toLowerCase();
+    return storedMemories.values
+        .where((m) =>
+            q.isEmpty ||
+            m['key_name'].toString().toLowerCase().contains(q) ||
+            m['content'].toString().toLowerCase().contains(q))
+        .take(limit)
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+  }
+
+  @override
+  Future<bool> deleteMemory(String id) async {
+    final before = storedMemories.length;
+    storedMemories.removeWhere((_, v) => v['id'] == id);
+    return storedMemories.length < before;
+  }
+
+  @override
+  Future<String> upsertAutomation({
+    required String id,
+    required String name,
+    required String triggerType,
+    required String command,
+    bool isActive = true,
+  }) async {
+    storedAutomations.removeWhere((a) => a['id'] == id);
+    storedAutomations.insert(0, {
+      'id': id,
+      'name': name,
+      'trigger_type': triggerType,
+      'command': command,
+      'is_active': isActive,
+      'run_count': 0,
+    });
+    return id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listAutomations({int limit = 30}) async =>
+      storedAutomations.take(limit).map((m) => Map<String, dynamic>.from(m)).toList();
+
+  @override
+  Future<bool> deleteAutomation(String id) async {
+    final before = storedAutomations.length;
+    storedAutomations.removeWhere((a) => a['id'] == id);
+    return storedAutomations.length < before;
+  }
+
+  @override
+  Future<void> recordAutomationRun(String id) async {}
 
   @override
   Future<String> upsertTask(AssistantTask task) async {

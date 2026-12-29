@@ -669,4 +669,143 @@ void main() {
       expect(orchestrator.messages.last.statusBadge, 'Screen checked');
     });
   });
+
+  group('EvolutionEngine, dedupe guard, permission auto-resume & automations', () {
+    test('EvolutionEngine records real telemetry, ranks AI apps adaptively, persists checkpoints, and enforces guardrails', () async {
+      // Simulate 2 failures on muse and 2 successes on canva.
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'send_prompt_to_ai_app',
+        appKey: 'muse',
+        ok: false,
+        durationMs: 12000,
+        errorCode: 'AUTH_OR_CHECK_REQUIRED',
+        rootCause: 'Sign-in screen shown',
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'send_prompt_to_ai_app',
+        appKey: 'muse',
+        ok: false,
+        durationMs: 11000,
+        errorCode: 'AUTH_OR_CHECK_REQUIRED',
+        rootCause: 'Sign-in screen shown',
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'send_prompt_to_ai_app',
+        appKey: 'canva',
+        ok: true,
+        durationMs: 1200,
+        verified: true,
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'send_prompt_to_ai_app',
+        appKey: 'canva',
+        ok: true,
+        durationMs: 1000,
+        verified: true,
+      );
+
+      expect(orchestrator.evolution.totalRuns, 4);
+      expect(orchestrator.evolution.overallSuccessRate, 0.5);
+      expect(orchestrator.evolution.bestAlternativeAiApp('muse', bridge.storedAiApps), 'canva');
+
+      final diag = await orchestrator.tools.dispatch('run_self_diagnosis', {});
+      expect(diag.payload['ok'], isTrue);
+      expect((diag.payload['proposals'] as List).isNotEmpty, isTrue);
+
+      final cp = await orchestrator.evolution.createCheckpoint('Before tuning');
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'open_app',
+        ok: true,
+        durationMs: 200,
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'open_app',
+        ok: true,
+        durationMs: 180,
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'open_app',
+        ok: true,
+        durationMs: 210,
+      );
+      final cmp = orchestrator.evolution.compareWithCheckpoint(cp.id);
+      expect(cmp['recommendation'], 'KEEP');
+
+      final rolledBack = await orchestrator.evolution.rollbackToCheckpoint(cp.id);
+      expect(rolledBack, isTrue);
+
+      // Verify persistence across orchestrator reload.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final reloaded = AssistantOrchestrator(bridge: bridge);
+      await reloaded.initialize();
+      expect(reloaded.evolution.totalRuns, 7);
+      expect(reloaded.evolution.checkpoints.length, 1);
+      expect(reloaded.evolution.toPromptContext(), contains('send_prompt_to_ai_app:muse'));
+      reloaded.dispose();
+    });
+
+    test('Duplicate execution guard returns existing active task for same dedupeKey', () async {
+      final hold = Completer<void>();
+      final first = await orchestrator.scheduler.submit(
+        title: 'Storefront Audit',
+        assignedAgent: 'business',
+        dedupeKey: 'audit_grace',
+        work: (token, update) async {
+          await hold.future;
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      final second = await orchestrator.scheduler.submit(
+        title: 'Storefront Audit Duplicate',
+        assignedAgent: 'business',
+        dedupeKey: 'audit_grace',
+        work: (token, update) async => const TaskExecutionOutcome(status: TaskStatus.completed),
+      );
+      expect(second.id, first.id);
+      hold.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    });
+
+    test('Tasks waiting on a permission auto-resume when permissions_changed reports granted', () async {
+      await orchestrator.scheduler.registerWaitingTask(
+        id: 't_wait_perm',
+        title: 'Scan AI apps after grant',
+        assignedAgent: 'orchestrator',
+        summary: 'Waiting for permission',
+        stepLabel: 'Needs accessibility',
+        waitingForPermission: 'accessibility',
+        recoveryKey: 'discover_ai_apps',
+      );
+      bridge.eventController.add({
+        'type': 'permissions_changed',
+        'permissions': [
+          {
+            'key': 'accessibility',
+            'title': 'Device Control',
+            'description': 'A11y',
+            'state': 'ENABLED_BOUND',
+            'dismissed': false,
+          },
+        ],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(orchestrator.scheduler.tasks.firstWhere((t) => t.id == 't_wait_perm').status, TaskStatus.completed);
+    });
+
+    test('schedule_automation, list_automations, and delete_automation persist cleanly', () async {
+      final created = await orchestrator.tools.dispatch('schedule_automation', {
+        'name': 'Daily GRACE check',
+        'trigger_type': 'on_resume',
+        'command': 'pc status',
+      });
+      expect(created.statusBadge, 'Scheduled');
+      final autoId = created.payload['id'].toString();
+
+      final listed = await orchestrator.tools.dispatch('list_automations', {});
+      expect(listed.payload['count'], 1);
+
+      final deleted = await orchestrator.tools.dispatch('delete_automation', {'id': autoId});
+      expect(deleted.payload['ok'], isTrue);
+    });
+  });
 }

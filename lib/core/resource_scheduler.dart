@@ -189,6 +189,9 @@ class ResourceScheduler extends ChangeNotifier {
     bool requiresApproval = false,
     String policyCategory = 'CATEGORY_C_SENSITIVE_WRITE',
     TaskPriority priority = TaskPriority.high,
+    String? waitingForPermission,
+    String? recoveryKey,
+    Map<String, dynamic> recoveryPayload = const {},
   }) async {
     final now = DateTime.now().toUtc().toIso8601String();
     final task = AssistantTask(
@@ -200,6 +203,9 @@ class ResourceScheduler extends ChangeNotifier {
       progress: 0.4,
       stepLabel: stepLabel,
       priority: priority,
+      waitingForPermission: waitingForPermission,
+      recoveryKey: recoveryKey,
+      recoveryPayload: recoveryPayload,
       requiresApproval: requiresApproval,
       policyCategory: policyCategory,
       createdAt: now,
@@ -207,6 +213,31 @@ class ResourceScheduler extends ChangeNotifier {
     );
     await _commit(task);
     return task;
+  }
+
+  /// Automatically resumes tasks waiting on a permission once Android reports it granted/bound.
+  Future<int> resumeWaitingForPermission(String permissionKey) async {
+    var resumed = 0;
+    for (final t in _tasks.values.toList()) {
+      if ((t.status == TaskStatus.waiting || t.status == TaskStatus.paused) &&
+          t.waitingForPermission == permissionKey) {
+        if (t.recoveryKey != null && _recoveryHandlers.containsKey(t.recoveryKey)) {
+          await _commit(t.copyWith(clearWaitingPermission: true, stepLabel: 'Permission granted — resuming...'));
+          final ok = await retryTask(t.id);
+          if (ok) resumed++;
+        } else {
+          await _commit(t.copyWith(
+            clearWaitingPermission: true,
+            status: TaskStatus.completed,
+            progress: 1.0,
+            stepLabel: 'Permission granted — ready to run.',
+            updatedAt: DateTime.now().toUtc().toIso8601String(),
+          ));
+          resumed++;
+        }
+      }
+    }
+    return resumed;
   }
 
   /// Marks any waiting external workflow task started at/before the verified export timestamp completed.
@@ -240,9 +271,18 @@ class ResourceScheduler extends ChangeNotifier {
     int maxRetries = 1,
     String? recoveryKey,
     Map<String, dynamic> recoveryPayload = const {},
+    String? dedupeKey,
     String summary = '',
     required TaskWorkFn work,
   }) async {
+    // Prevent duplicate execution of identical active jobs.
+    if (dedupeKey != null && dedupeKey.trim().isNotEmpty) {
+      final existing = _tasks.values
+          .where((t) => t.dedupeKey == dedupeKey && t.status.isActive)
+          .firstOrNull;
+      if (existing != null) return existing;
+    }
+
     final id = 'task_${DateTime.now().millisecondsSinceEpoch}_${++_seq}';
     final now = DateTime.now().toUtc().toIso8601String();
     final token = TaskControlToken();
@@ -266,6 +306,7 @@ class ResourceScheduler extends ChangeNotifier {
       maxRetries: maxRetries,
       recoveryKey: recoveryKey,
       recoveryPayload: recoveryPayload,
+      dedupeKey: dedupeKey,
       createdAt: now,
       updatedAt: now,
     );

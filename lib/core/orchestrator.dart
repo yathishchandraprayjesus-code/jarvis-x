@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'authorization_policy.dart';
 import 'business_workspace.dart';
 import 'delegation_engine.dart';
+import 'evolution_engine.dart';
 import 'models.dart';
 import 'native_bridge.dart';
 import 'proactive_monitor.dart';
@@ -16,23 +17,27 @@ import 'tool_registry.dart';
 ///
 /// Unifies natural English/Telugu/Tenglish conversation, continuous Voice Call
 /// mode, phone-native AI-to-AI orchestration, GRACE OF LORD autonomous marketing
-/// delegation, proactive health monitoring, and persistent approvals.
+/// delegation, EvolutionEngine self-diagnosis/learning, proactive health
+/// monitoring, and persistent approvals.
 class AssistantOrchestrator extends ChangeNotifier {
   AssistantOrchestrator({required this.bridge}) {
     scheduler = ResourceScheduler(bridge);
     policy = AuthorizationPolicy(bridge);
     delegation = DelegationEngine(bridge);
     business = BusinessWorkspace(bridge);
+    evolution = EvolutionEngine(bridge);
     tools = JarvisToolRegistry(
       bridge: bridge,
       scheduler: scheduler,
       policy: policy,
       delegation: delegation,
       business: business,
+      evolution: evolution,
     );
     scheduler.addListener(_safeNotify);
     delegation.addListener(_safeNotify);
     business.addListener(_safeNotify);
+    evolution.addListener(_safeNotify);
     _registerRecoveryHandlers();
   }
 
@@ -82,6 +87,7 @@ class AssistantOrchestrator extends ChangeNotifier {
   late final AuthorizationPolicy policy;
   late final DelegationEngine delegation;
   late final BusinessWorkspace business;
+  late final EvolutionEngine evolution;
   late final JarvisToolRegistry tools;
 
   StreamSubscription<Map<String, dynamic>>? _eventSub;
@@ -90,6 +96,7 @@ class AssistantOrchestrator extends ChangeNotifier {
   final Set<String> _resolvedApprovalIds = {};
   List<PermissionItem> _permissions = [];
   List<Map<String, dynamic>> _aiApps = [];
+  List<Map<String, dynamic>> _automations = [];
   VoiceStatus _voice = const VoiceStatus();
   ScreenVisionStatus _vision = const ScreenVisionStatus();
   AiConfigStatus _aiConfig = const AiConfigStatus();
@@ -101,6 +108,7 @@ class AssistantOrchestrator extends ChangeNotifier {
   List<ChatMessage> get messages => List.unmodifiable(_messages);
   List<PermissionItem> get permissions => List.unmodifiable(_permissions);
   List<Map<String, dynamic>> get aiApps => List.unmodifiable(_aiApps);
+  List<Map<String, dynamic>> get automations => List.unmodifiable(_automations);
   VoiceStatus get voice => _voice;
   ScreenVisionStatus get vision => _vision;
   AiConfigStatus get aiConfig => _aiConfig;
@@ -152,10 +160,12 @@ class AssistantOrchestrator extends ChangeNotifier {
       bridge.getSetting('speak_replies'),
       bridge.listResolvedApprovalIds(),
       bridge.discoverAiApps(),
+      bridge.listAutomations(limit: 30),
       policy.load(),
       scheduler.loadPersisted(),
       delegation.loadPersisted(),
       business.load(),
+      evolution.load(),
     ]);
     _permissions = results[0] as List<PermissionItem>;
     _voice = results[1] as VoiceStatus;
@@ -164,6 +174,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     _speakReplies = (results[4] as String?) != '0';
     _resolvedApprovalIds.addAll(results[5] as List<String>);
     _aiApps = results[6] as List<Map<String, dynamic>>;
+    _automations = results[7] as List<Map<String, dynamic>>;
     _safeNotify();
   }
 
@@ -210,10 +221,17 @@ class AssistantOrchestrator extends ChangeNotifier {
       case 'permissions_changed':
         final raw = event['permissions'];
         if (raw is List) {
-          _permissions = raw
+          final updated = raw
               .whereType<Map<Object?, Object?>>()
               .map(PermissionItem.fromMap)
               .toList();
+          _permissions = updated;
+          // Auto-resume any task waiting for a permission that just flipped to granted/bound.
+          for (final perm in updated) {
+            if (perm.isReady) {
+              unawaited(scheduler.resumeWaitingForPermission(perm.key));
+            }
+          }
           _safeNotify();
         }
       case 'accessibility_state':
@@ -845,6 +863,8 @@ Live state:
 - Messaging policy: ${policy.messagingPolicy.wire}
 Saved memories:
 ${memLines.isEmpty ? '(none yet)' : memLines}
+Evolution telemetry & verified workflows:
+${evolution.toPromptContext()}
 ''';
   }
 
@@ -916,9 +936,11 @@ ${memLines.isEmpty ? '(none yet)' : memLines}
     scheduler.removeListener(_safeNotify);
     delegation.removeListener(_safeNotify);
     business.removeListener(_safeNotify);
+    evolution.removeListener(_safeNotify);
     scheduler.dispose();
     delegation.dispose();
     business.dispose();
+    evolution.dispose();
     super.dispose();
   }
 }

@@ -503,6 +503,57 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Evolution & Self-Diagnosis'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${o.evolution.totalRuns} run(s) • ${(o.evolution.overallSuccessRate * 100).toStringAsFixed(0)}% success • ${o.evolution.checkpoints.length} checkpoint(s)',
+                          style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary, fontWeight: FontWeight.w500),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          o.evolution.proposals.isEmpty
+                              ? 'Safe measurable learning only — never modifies signing keys, credentials, or user data.'
+                              : '${o.evolution.proposals.length} proposal(s): ${o.evolution.proposals.first.title}',
+                          style: const TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            FilledButton.tonal(
+                              onPressed: () {
+                                final props = o.evolution.diagnose(
+                                  tasks: o.scheduler.tasks,
+                                  permissions: o.permissions,
+                                  aiApps: o.aiApps,
+                                );
+                                setState(() {
+                                  _statusMsg = 'Diagnosis found ${props.length} improvement proposal(s).';
+                                });
+                              },
+                              child: const Text('Diagnose'),
+                            ),
+                            OutlinedButton(
+                              onPressed: () async {
+                                final cp = await o.evolution.createCheckpoint('Manual baseline');
+                                if (mounted) {
+                                  setState(() => _statusMsg = 'Saved evolution checkpoint (${cp.id}).');
+                                }
+                              },
+                              child: const Text('Checkpoint'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
