@@ -4,9 +4,10 @@ import '../core/models.dart';
 import '../core/orchestrator.dart';
 import 'jarvis_theme.dart';
 
-/// Compact single-sheet Settings & Permissions dashboard.
+/// Compact single-sheet Settings, Authorization Policy & Permissions dashboard.
 ///
-/// Never displays raw stored API keys — only Connected / Not configured status.
+/// Shows Granted / Missing / Restricted counts clearly and never displays raw
+/// stored API key characters.
 class SettingsSheet extends StatefulWidget {
   const SettingsSheet({super.key, required this.orchestrator});
 
@@ -20,7 +21,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
   final _keyController = TextEditingController();
   final _storefrontController = TextEditingController();
   final _trustedController = TextEditingController();
+  final _pcUrlController = TextEditingController();
+  final _pcTokenController = TextEditingController();
   bool _savingKey = false;
+  bool _hasPcToken = false;
   String? _statusMsg;
 
   @override
@@ -32,9 +36,12 @@ class _SettingsSheetState extends State<SettingsSheet> {
   Future<void> _loadSettings() async {
     final url = await widget.orchestrator.bridge.getSetting('business_storefront_url');
     final trusted = await widget.orchestrator.bridge.getSetting('trusted_whatsapp_contacts');
+    final pcCfg = await widget.orchestrator.bridge.getPcConfig();
     if (!mounted) return;
     _storefrontController.text = url ?? '';
     _trustedController.text = trusted ?? '';
+    _pcUrlController.text = pcCfg['url']?.toString() ?? '';
+    setState(() => _hasPcToken = pcCfg['has_token'] == true);
   }
 
   @override
@@ -42,7 +49,37 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _keyController.dispose();
     _storefrontController.dispose();
     _trustedController.dispose();
+    _pcUrlController.dispose();
+    _pcTokenController.dispose();
     super.dispose();
+  }
+
+  Future<void> _savePcConfig() async {
+    final url = _pcUrlController.text.trim();
+    final tokenRaw = _pcTokenController.text.trim();
+    final res = await widget.orchestrator.bridge.savePcConfig(
+      url: url,
+      token: tokenRaw.isNotEmpty ? tokenRaw : null,
+    );
+    _pcTokenController.clear();
+    if (!mounted) return;
+    setState(() {
+      _hasPcToken = res['has_token'] == true;
+      _statusMsg = 'Saved Windows PC Companion settings (token encrypted in Keystore).';
+    });
+  }
+
+  Future<void> _testPcConnection() async {
+    final res = await widget.orchestrator.bridge.pcCommand(
+      action: 'system_status',
+      urlOverride: _pcUrlController.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() {
+      _statusMsg = res['ok'] == true
+          ? 'PC online: ${res['os']} (${res['disk_free_gb']} GB free)'
+          : (res['reason']?.toString() ?? 'Could not reach PC Companion.');
+    });
   }
 
   Future<void> _saveApiKey() async {
@@ -79,12 +116,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
       'business_storefront_url',
       _storefrontController.text.trim(),
     );
-    await widget.orchestrator.bridge.putSetting(
-      'trusted_whatsapp_contacts',
-      _trustedController.text.trim(),
-    );
+    await widget.orchestrator.setTrustedContacts(_trustedController.text.trim());
     if (mounted) {
-      setState(() => _statusMsg = 'Saved workflow preferences.');
+      setState(() => _statusMsg = 'Saved workflow & trusted contact preferences.');
     }
   }
 
@@ -105,7 +139,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
             ),
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.84,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.85,
               ),
               child: ListView(
                 shrinkWrap: true,
@@ -123,15 +157,16 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   ),
                   Row(
                     children: [
-                      const Text(
-                        'Settings & Permissions',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600,
-                          color: JarvisTheme.textPrimary,
+                      const Expanded(
+                        child: Text(
+                          'Settings & Permissions',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                            color: JarvisTheme.textPrimary,
+                          ),
                         ),
                       ),
-                      const Spacer(),
                       IconButton(
                         onPressed: () => o.refreshStatus(),
                         icon: const Icon(Icons.refresh_rounded, size: 20),
@@ -153,7 +188,149 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Permissions Overview'),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      _BucketPill(
+                        label: '${o.grantedPermissionCount} Granted',
+                        color: JarvisTheme.accent,
+                      ),
+                      const SizedBox(width: 8),
+                      _BucketPill(
+                        label: '${o.missingPermissionCount} Missing',
+                        color: JarvisTheme.textSecondary,
+                      ),
+                      const SizedBox(width: 8),
+                      _BucketPill(
+                        label: '${o.restrictedPermissionCount} Restricted',
+                        color: JarvisTheme.warning,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ...o.permissions.map((perm) => Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _PermissionTile(
+                          item: perm,
+                          onAction: () {
+                            if (perm.key == 'screen_vision') {
+                              o.toggleScreenVision();
+                            } else if (perm.isPermanentlyDenied || perm.isRebindNeeded || perm.state == 'OPTIMIZED') {
+                              o.openPermissionSettings(perm.key);
+                            } else {
+                              o.requestPermission(perm.key);
+                            }
+                          },
+                        ),
+                      )),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Connected AI & Creative Apps'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: o.aiApps.isEmpty
+                        ? const Text(
+                            'Tap refresh to scan installed AI and creative apps.',
+                            style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                          )
+                        : Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final app in o.aiApps)
+                                Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(
+                                    '${app['display_name']} • ${app['status'] == 'INSTALLED' ? 'Ready' : (app['status'] == 'WEB_VIA_CHROME' ? 'Chrome' : (app['status'] == 'WEB_FALLBACK_ONLY' ? 'Web' : 'Missing'))}',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                            ],
+                          ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Authorization Policy'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Auto-run routine commands',
+                                style: TextStyle(fontSize: 14, color: JarvisTheme.textPrimary),
+                              ),
+                            ),
+                            Switch(
+                              value: o.policy.autoExecuteRoutine,
+                              onChanged: o.setAutoExecuteRoutine,
+                            ),
+                          ],
+                        ),
+                        const Text(
+                          'Opens apps, searches, plays media, navigates, and inspects authorized screens without asking twice.',
+                          style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'WhatsApp sending policy',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: JarvisTheme.textPrimary),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final mp in MessagingPolicy.values)
+                              ChoiceChip(
+                                label: Text(mp.label, style: const TextStyle(fontSize: 11)),
+                                selected: o.policy.messagingPolicy == mp,
+                                onSelected: (_) => o.setMessagingPolicy(mp),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Workflows & Trusted Contacts'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextField(
+                          controller: _storefrontController,
+                          keyboardType: TextInputType.url,
+                          decoration: const InputDecoration(
+                            hintText: 'https://your-store.example (real product photos)',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _trustedController,
+                          decoration: const InputDecoration(
+                            hintText: 'Trusted WhatsApp contacts (English or తెలుగు)',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        FilledButton.tonal(
+                          onPressed: _saveWorkflowPrefs,
+                          child: const Text('Save Workflow Settings'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
                   _sectionLabel('Voice & Language'),
                   const SizedBox(height: 8),
                   Container(
@@ -183,7 +360,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                         Text(
                           teluguReady
                               ? 'Telugu voice playback: Ready'
-                              : 'Telugu voice playback: ${o.voice.ttsTeluguStatus.replaceAll('_', ' ').toLowerCase()} (install Telugu voice in Google Speech Services if needed).',
+                              : 'Telugu voice playback: ${o.voice.ttsTeluguStatus.replaceAll('_', ' ').toLowerCase()}',
                           style: TextStyle(
                             fontSize: 12,
                             color: teluguReady ? JarvisTheme.accent : JarvisTheme.warning,
@@ -207,8 +384,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  _sectionLabel('AI Connection (Optional BYO Key)'),
+                  const SizedBox(height: 16),
+                  _sectionLabel('AI Connection (Gemini — Preserved)'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
@@ -228,7 +405,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                               child: Text(
                                 o.aiConfig.hasGeminiKey
                                     ? 'Gemini connected (key hidden in Keystore)'
-                                    : 'Not configured — offline direct tools only',
+                                    : 'Not configured — offline direct tools active',
                                 style: const TextStyle(fontSize: 13, color: JarvisTheme.textPrimary),
                               ),
                             ),
@@ -243,22 +420,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           decoration: const InputDecoration(
                             hintText: 'Paste Gemini API key to update',
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            for (final model in const [
-                              'gemini-3.5-flash-lite',
-                              'gemini-3.1-flash-lite',
-                              'gemini-3-flash-preview',
-                            ])
-                              ChoiceChip(
-                                label: Text(model, style: const TextStyle(fontSize: 11)),
-                                selected: o.aiConfig.model == model,
-                                onSelected: (_) => o.setGeminiModel(model),
-                              ),
-                          ],
                         ),
                         const SizedBox(height: 10),
                         Row(
@@ -280,26 +441,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  _sectionLabel('Permissions (Live Android 14 Status)'),
-                  const SizedBox(height: 8),
-                  ...o.permissions.map((perm) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: _PermissionTile(
-                          item: perm,
-                          onAction: () {
-                            if (perm.key == 'screen_vision') {
-                              o.toggleScreenVision();
-                            } else if (perm.isPermanentlyDenied || perm.isRebindNeeded) {
-                              o.openPermissionSettings(perm.key);
-                            } else {
-                              o.requestPermission(perm.key);
-                            }
-                          },
-                        ),
-                      )),
-                  const SizedBox(height: 14),
-                  _sectionLabel('Workflows'),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Windows PC Companion'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
@@ -307,24 +450,106 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Row(
+                          children: [
+                            Icon(
+                              _hasPcToken ? Icons.laptop_windows_rounded : Icons.desktop_access_disabled_rounded,
+                              size: 16,
+                              color: _hasPcToken ? JarvisTheme.accent : JarvisTheme.textSecondary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _hasPcToken
+                                    ? 'Pairing token saved (hidden in Keystore)'
+                                    : 'Optional — run pc_companion/jarvis_pc_agent.py on Windows',
+                                style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
                         TextField(
-                          controller: _storefrontController,
+                          controller: _pcUrlController,
                           keyboardType: TextInputType.url,
                           decoration: const InputDecoration(
-                            hintText: 'https://your-store.example (for real product photos)',
+                            hintText: 'http://192.168.1.x:8787 or https://...',
                           ),
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         TextField(
-                          controller: _trustedController,
+                          controller: _pcTokenController,
+                          obscureText: true,
+                          enableSuggestions: false,
+                          autocorrect: false,
                           decoration: const InputDecoration(
-                            hintText: 'Trusted WhatsApp contacts (comma-separated)',
+                            hintText: 'Paste JARVIS_PC_TOKEN',
                           ),
                         ),
                         const SizedBox(height: 10),
-                        FilledButton.tonal(
-                          onPressed: _saveWorkflowPrefs,
-                          child: const Text('Save Workflow Settings'),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            FilledButton.tonal(
+                              onPressed: _savePcConfig,
+                              child: const Text('Save PC'),
+                            ),
+                            OutlinedButton(
+                              onPressed: _testPcConnection,
+                              child: const Text('Test PC'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Evolution & Self-Diagnosis'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${o.evolution.totalRuns} run(s) • ${(o.evolution.overallSuccessRate * 100).toStringAsFixed(0)}% success • ${o.evolution.checkpoints.length} checkpoint(s)',
+                          style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary, fontWeight: FontWeight.w500),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          o.evolution.proposals.isEmpty
+                              ? 'Safe measurable learning only — never modifies signing keys, credentials, or user data.'
+                              : '${o.evolution.proposals.length} proposal(s): ${o.evolution.proposals.first.title}',
+                          style: const TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            FilledButton.tonal(
+                              onPressed: () {
+                                final props = o.evolution.diagnose(
+                                  tasks: o.scheduler.tasks,
+                                  permissions: o.permissions,
+                                  aiApps: o.aiApps,
+                                );
+                                setState(() {
+                                  _statusMsg = 'Diagnosis found ${props.length} improvement proposal(s).';
+                                });
+                              },
+                              child: const Text('Diagnose'),
+                            ),
+                            OutlinedButton(
+                              onPressed: () async {
+                                final cp = await o.evolution.createCheckpoint('Manual baseline');
+                                if (mounted) {
+                                  setState(() => _statusMsg = 'Saved evolution checkpoint (${cp.id}).');
+                                }
+                              },
+                              child: const Text('Checkpoint'),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -355,6 +580,28 @@ class _SettingsSheetState extends State<SettingsSheet> {
       );
 }
 
+class _BucketPill extends StatelessWidget {
+  const _BucketPill({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}
+
 class _PermissionTile extends StatelessWidget {
   const _PermissionTile({required this.item, required this.onAction});
 
@@ -363,11 +610,12 @@ class _PermissionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = item.isReady
-        ? JarvisTheme.accent
-        : (item.isPartial || item.isRebindNeeded || item.state == 'OPTIMIZED'
-            ? JarvisTheme.warning
-            : JarvisTheme.textSecondary);
+    final bucket = item.effectiveBucket;
+    final color = switch (bucket) {
+      'granted' => JarvisTheme.accent,
+      'restricted' => JarvisTheme.warning,
+      _ => JarvisTheme.textSecondary,
+    };
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -380,7 +628,9 @@ class _PermissionTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(
-            item.isReady ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+            bucket == 'granted'
+                ? Icons.check_circle_rounded
+                : (bucket == 'restricted' ? Icons.info_outline_rounded : Icons.radio_button_unchecked_rounded),
             size: 18,
             color: color,
           ),
@@ -402,6 +652,13 @@ class _PermissionTile extends StatelessWidget {
                   item.description,
                   style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
                 ),
+                if (bucket != 'granted' && item.settingsHint.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    item.settingsHint,
+                    style: TextStyle(color: color, fontSize: 11),
+                  ),
+                ],
               ],
             ),
           ),

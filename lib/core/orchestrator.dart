@@ -3,44 +3,133 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'authorization_policy.dart';
+import 'business_workspace.dart';
+import 'delegation_engine.dart';
+import 'evolution_engine.dart';
 import 'models.dart';
 import 'native_bridge.dart';
+import 'proactive_monitor.dart';
 import 'resource_scheduler.dart';
 import 'tool_registry.dart';
 
-/// Central Assistant Orchestrator.
+/// Central Assistant Orchestrator (preserves AiHttpBridge.kt untouched).
 ///
-/// Replaces brittle English regex shortcuts with structured Gemini function
-/// calling supporting English, Telugu (te-IN Unicode), and Tenglish, plus
-/// honest offline capabilities when no API key is saved.
+/// Unifies natural English/Telugu/Tenglish conversation, continuous Voice Call
+/// mode, phone-native AI-to-AI orchestration, GRACE OF LORD autonomous marketing
+/// delegation, EvolutionEngine self-diagnosis/learning, proactive health
+/// monitoring, and persistent approvals.
 class AssistantOrchestrator extends ChangeNotifier {
   AssistantOrchestrator({required this.bridge}) {
     scheduler = ResourceScheduler(bridge);
-    tools = JarvisToolRegistry(bridge: bridge, scheduler: scheduler);
-    scheduler.addListener(notifyListeners);
+    policy = AuthorizationPolicy(bridge);
+    delegation = DelegationEngine(bridge);
+    business = BusinessWorkspace(bridge);
+    evolution = EvolutionEngine(bridge);
+    tools = JarvisToolRegistry(
+      bridge: bridge,
+      scheduler: scheduler,
+      policy: policy,
+      delegation: delegation,
+      business: business,
+      evolution: evolution,
+    );
+    scheduler.addListener(_safeNotify);
+    delegation.addListener(_safeNotify);
+    business.addListener(_safeNotify);
+    evolution.addListener(_safeNotify);
+    _registerRecoveryHandlers();
+  }
+
+  void _registerRecoveryHandlers() {
+    scheduler.registerRecoveryHandler('audit_storefront', (task) {
+      return (token, update) async {
+        final url = task.recoveryPayload['url']?.toString() ?? business.storefrontUrl;
+        update(0.35, 'Auditing $url...');
+        final res = await bridge.auditFourthwallStorefront(url);
+        return TaskExecutionOutcome(
+          status: res['ok'] == true ? TaskStatus.completed : TaskStatus.failed,
+          summary: res['reason']?.toString() ?? '',
+          stepLabel: res['ok'] == true ? 'Storefront audited' : 'Audit failed',
+          errorMessage: res['ok'] == true ? '' : (res['reason']?.toString() ?? 'Audit failed'),
+        );
+      };
+    });
+    scheduler.registerRecoveryHandler('discover_ai_apps', (_) {
+      return (token, update) async {
+        update(0.4, 'Scanning AI & creative apps...');
+        final apps = await bridge.discoverAiApps();
+        _aiApps = apps;
+        _safeNotify();
+        return TaskExecutionOutcome(
+          status: TaskStatus.completed,
+          summary: 'Found ${apps.where((a) => a['installed'] == true).length} installed AI app(s).',
+          stepLabel: 'Apps synced',
+        );
+      };
+    });
+    scheduler.registerRecoveryHandler('pc_status', (_) {
+      return (token, update) async {
+        update(0.4, 'Checking Windows PC Companion...');
+        final res = await bridge.pcCommand(action: 'system_status');
+        return TaskExecutionOutcome(
+          status: res['ok'] == true ? TaskStatus.completed : TaskStatus.failed,
+          summary: res['reason']?.toString() ?? (res['ok'] == true ? 'PC online' : 'PC offline'),
+          stepLabel: res['ok'] == true ? 'PC online' : 'PC unreachable',
+          errorMessage: res['ok'] == true ? '' : (res['reason']?.toString() ?? 'PC unreachable'),
+        );
+      };
+    });
   }
 
   final JarvisBridge bridge;
   late final ResourceScheduler scheduler;
+  late final AuthorizationPolicy policy;
+  late final DelegationEngine delegation;
+  late final BusinessWorkspace business;
+  late final EvolutionEngine evolution;
   late final JarvisToolRegistry tools;
 
   StreamSubscription<Map<String, dynamic>>? _eventSub;
   String _conversationId = 'conv_main';
   final List<ChatMessage> _messages = [];
+  final Set<String> _resolvedApprovalIds = {};
   List<PermissionItem> _permissions = [];
+  List<Map<String, dynamic>> _aiApps = [];
+  List<Map<String, dynamic>> _automations = [];
   VoiceStatus _voice = const VoiceStatus();
   ScreenVisionStatus _vision = const ScreenVisionStatus();
   AiConfigStatus _aiConfig = const AiConfigStatus();
   bool _busy = false;
   bool _speakReplies = true;
+  bool _voiceCallMode = false;
+  bool _disposed = false;
 
   List<ChatMessage> get messages => List.unmodifiable(_messages);
   List<PermissionItem> get permissions => List.unmodifiable(_permissions);
+  List<Map<String, dynamic>> get aiApps => List.unmodifiable(_aiApps);
+  List<Map<String, dynamic>> get automations => List.unmodifiable(_automations);
   VoiceStatus get voice => _voice;
   ScreenVisionStatus get vision => _vision;
   AiConfigStatus get aiConfig => _aiConfig;
   bool get isBusy => _busy;
   bool get speakReplies => _speakReplies;
+  bool get voiceCallMode => _voiceCallMode;
+
+  int get grantedPermissionCount =>
+      _permissions.where((p) => p.effectiveBucket == 'granted').length;
+  int get restrictedPermissionCount =>
+      _permissions.where((p) => p.effectiveBucket == 'restricted').length;
+  int get missingPermissionCount =>
+      _permissions.where((p) => p.effectiveBucket == 'missing').length;
+
+  List<ProactiveAlert> get alerts => ProactiveMonitor.evaluate(
+        tasks: scheduler.tasks,
+        permissions: _permissions,
+        voice: _voice,
+        aiConfig: _aiConfig,
+        monitors: business.monitors,
+      );
 
   Future<void> initialize() async {
     _eventSub?.cancel();
@@ -57,7 +146,7 @@ class AssistantOrchestrator extends ChangeNotifier {
           id: 'welcome',
           role: 'assistant',
           content:
-              'Hi, I\'m JARVIS X. Ask me anything in English or Telugu, tap the mic to talk, or share your screen when you want me to see what\'s open.',
+              'Hi, I\'m JARVIS X. Give me one goal in English or Telugu — I\'ll plan, run the real apps, verify results, and keep you updated.',
           createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
       );
@@ -69,35 +158,58 @@ class AssistantOrchestrator extends ChangeNotifier {
       bridge.getScreenVisionStatus(),
       bridge.getAiConfig(),
       bridge.getSetting('speak_replies'),
+      bridge.listResolvedApprovalIds(),
+      bridge.discoverAiApps(),
+      bridge.listAutomations(limit: 30),
+      policy.load(),
       scheduler.loadPersisted(),
+      delegation.loadPersisted(),
+      business.load(),
+      evolution.load(),
     ]);
     _permissions = results[0] as List<PermissionItem>;
     _voice = results[1] as VoiceStatus;
     _vision = results[2] as ScreenVisionStatus;
     _aiConfig = results[3] as AiConfigStatus;
     _speakReplies = (results[4] as String?) != '0';
-    notifyListeners();
+    _resolvedApprovalIds.addAll(results[5] as List<String>);
+    _aiApps = results[6] as List<Map<String, dynamic>>;
+    _automations = results[7] as List<Map<String, dynamic>>;
+    _safeNotify();
   }
 
   void _handleNativeEvent(Map<String, dynamic> event) {
     final type = event['type']?.toString();
     switch (type) {
       case 'voice_state':
+        final prevPhase = _voice.phase;
         _voice = VoiceStatus.fromMap(event, previous: _voice);
-        notifyListeners();
+        _safeNotify();
+        // Continuous Voice Call Mode: once TTS finishes or errors, gently re-arm mic (no silent hang).
+        if (_voiceCallMode &&
+            (prevPhase == VoicePhase.speaking && _voice.phase == VoicePhase.idle ||
+                prevPhase == VoicePhase.speaking && _voice.phase == VoicePhase.error) &&
+            !_busy &&
+            !_disposed) {
+          unawaited(Future<void>.delayed(const Duration(milliseconds: 260), () {
+            if (_voiceCallMode && !_busy && _voice.phase != VoicePhase.listening && !_disposed) {
+              unawaited(handleMicButtonTap());
+            }
+          }));
+        }
       case 'voice_level':
         final level = (event['level'] as num?)?.toDouble() ?? 0.0;
         _voice = _voice.copyWith(audioLevel: level);
-        notifyListeners();
+        _safeNotify();
       case 'voice_partial':
         _voice = _voice.copyWith(partialText: event['text']?.toString() ?? '');
-        notifyListeners();
+        _safeNotify();
       case 'tts_ready':
         _voice = _voice.copyWith(
           ttsReady: true,
           ttsTeluguStatus: event['telugu_status']?.toString(),
         );
-        notifyListeners();
+        _safeNotify();
       case 'speech_notice':
         _appendLocalAssistant(
           event['message']?.toString() ?? 'Speech notice.',
@@ -105,15 +217,22 @@ class AssistantOrchestrator extends ChangeNotifier {
         );
       case 'screen_vision_state':
         _vision = ScreenVisionStatus.fromMap(event);
-        notifyListeners();
+        _safeNotify();
       case 'permissions_changed':
         final raw = event['permissions'];
         if (raw is List) {
-          _permissions = raw
+          final updated = raw
               .whereType<Map<Object?, Object?>>()
               .map(PermissionItem.fromMap)
               .toList();
-          notifyListeners();
+          _permissions = updated;
+          // Auto-resume any task waiting for a permission that just flipped to granted/bound.
+          for (final perm in updated) {
+            if (perm.isReady) {
+              unawaited(scheduler.resumeWaitingForPermission(perm.key));
+            }
+          }
+          _safeNotify();
         }
       case 'accessibility_state':
         unawaited(refreshStatus());
@@ -125,31 +244,62 @@ class AssistantOrchestrator extends ChangeNotifier {
     _voice = await bridge.getVoiceStatus();
     _vision = await bridge.getScreenVisionStatus();
     _aiConfig = await bridge.getAiConfig();
-    notifyListeners();
+    _aiApps = await bridge.discoverAiApps();
+    await policy.load();
+    await business.load();
+    _safeNotify();
+  }
+
+  Future<void> toggleVoiceCallMode() async {
+    _voiceCallMode = !_voiceCallMode;
+    _safeNotify();
+    if (_voiceCallMode) {
+      await handleMicButtonTap();
+    } else {
+      await bridge.cancelListening();
+      await bridge.stopSpeaking();
+      _voice = _voice.copyWith(phase: VoicePhase.idle, partialText: '', audioLevel: 0);
+      _safeNotify();
+    }
   }
 
   Future<void> toggleSpeakReplies(bool enabled) async {
     _speakReplies = enabled;
     await bridge.putSetting('speak_replies', enabled ? '1' : '0');
     if (!enabled) await bridge.stopSpeaking();
-    notifyListeners();
+    _safeNotify();
+  }
+
+  Future<void> setAutoExecuteRoutine(bool enabled) async {
+    await policy.setAutoExecuteRoutine(enabled);
+    _safeNotify();
+  }
+
+  Future<void> setMessagingPolicy(MessagingPolicy newPolicy) async {
+    await policy.setMessagingPolicy(newPolicy);
+    _safeNotify();
+  }
+
+  Future<void> setTrustedContacts(String raw) async {
+    await policy.setTrustedContactsRaw(raw);
+    _safeNotify();
   }
 
   Future<void> setSpeechLocale(String locale) async {
     _voice = await bridge.configureVoice(locale: locale);
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> requestPermission(String key) async {
     _permissions = await bridge.requestPermission(key);
     _voice = await bridge.getVoiceStatus();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> dismissPermission(String key) async {
     await bridge.dismissPermissionForSession(key);
     _permissions = await bridge.getPermissionsSnapshot();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> openPermissionSettings(String key) async {
@@ -162,26 +312,26 @@ class AssistantOrchestrator extends ChangeNotifier {
     } else {
       _vision = await bridge.requestScreenVisionConsent();
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> saveGeminiApiKey(String key) async {
     _aiConfig = await bridge.saveGeminiApiKey(key);
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setGeminiModel(String model) async {
     await bridge.setGeminiModel(model);
     _aiConfig = await bridge.getAiConfig();
-    notifyListeners();
+    _safeNotify();
   }
 
-  /// Tapping the Voice Orb handles listening, stopping, or barge-in cleanly.
   Future<void> handleMicButtonTap() async {
     if (_voice.phase == VoicePhase.listening) {
+      _voiceCallMode = false;
       await bridge.cancelListening();
       _voice = _voice.copyWith(phase: VoicePhase.idle, partialText: '', audioLevel: 0);
-      notifyListeners();
+      _safeNotify();
       return;
     }
 
@@ -190,15 +340,25 @@ class AssistantOrchestrator extends ChangeNotifier {
     }
 
     if (!_voice.micGranted) {
+      final micItem = _permissions.where((p) => p.key == 'microphone').firstOrNull;
+      if (micItem != null && !micItem.canAutoPrompt) {
+        _voiceCallMode = false;
+        _appendLocalAssistant(
+          'Microphone permission is missing. Open ${micItem.settingsHint.isEmpty ? 'App Info -> Permissions -> Microphone' : micItem.settingsHint}.',
+          badge: 'Mic needed',
+        );
+        return;
+      }
       _permissions = await bridge.requestPermission('microphone');
       _voice = await bridge.getVoiceStatus();
-      notifyListeners();
+      _safeNotify();
       if (!_voice.micGranted) {
-        final micItem = _permissions.where((p) => p.key == 'microphone').firstOrNull;
+        _voiceCallMode = false;
+        final after = _permissions.where((p) => p.key == 'microphone').firstOrNull;
         _appendLocalAssistant(
-          micItem?.isPermanentlyDenied == true
-              ? 'Microphone permission is blocked in Android Settings. Open Settings -> Apps -> JARVIS X -> Permissions to enable it.'
-              : 'Allow Microphone permission when prompted so you can talk to JARVIS X.',
+          after?.isPermanentlyDenied == true
+              ? 'Microphone permission is blocked in Android Settings. Open App Info -> Permissions -> Microphone.'
+              : 'Microphone permission wasn\'t granted. Enable it in Settings whenever ready.',
           badge: 'Mic needed',
         );
         return;
@@ -206,40 +366,74 @@ class AssistantOrchestrator extends ChangeNotifier {
     }
 
     _voice = _voice.copyWith(phase: VoicePhase.listening, partialText: '', audioLevel: 0.1);
-    notifyListeners();
+    _safeNotify();
 
     final res = await bridge.startListening(locale: _voice.locale);
     _voice = _voice.copyWith(partialText: '', audioLevel: 0.0);
     if (res['ok'] == true) {
       final transcript = res['text']?.toString().trim() ?? '';
       if (transcript.isNotEmpty) {
+        final low = transcript.toLowerCase();
+        if (_voiceCallMode &&
+            (low == 'stop' ||
+                low == 'stop listening' ||
+                low == 'bye' ||
+                low == 'cancel' ||
+                low == 'end call' ||
+                transcript.contains('ఆపు') ||
+                transcript.contains('ఆపేయ్') ||
+                transcript.contains('బంద్ చెయ్'))) {
+          _voiceCallMode = false;
+          _voice = _voice.copyWith(phase: VoicePhase.idle);
+          _appendLocalAssistant('Voice call ended.', badge: 'Ended');
+          return;
+        }
         await submitUserMessage(transcript, fromVoice: true);
         return;
       }
     }
     final errCode = res['error_code']?.toString() ?? '';
     if (errCode != 'CANCELLED' && errCode != 'REPLACED') {
+      _voiceCallMode = false;
       final msg = res['error_message']?.toString() ?? 'Could not capture speech.';
       _appendLocalAssistant(msg, badge: 'Mic error');
     }
     _voice = _voice.copyWith(phase: VoicePhase.idle);
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> stopSpeaking() async {
+    _voiceCallMode = false;
     await bridge.stopSpeaking();
     if (_voice.phase == VoicePhase.speaking) {
       _voice = _voice.copyWith(phase: VoicePhase.idle);
-      notifyListeners();
+      _safeNotify();
     }
   }
 
   Future<void> resolveApproval(ApprovalRequest approval, {required bool approved}) async {
+    if (!_resolvedApprovalIds.add(approval.id)) return;
+    final idx = _messages.indexWhere((m) => m.approval?.id == approval.id);
+    if (idx >= 0) {
+      _messages[idx] = _messages[idx].copyWith(
+        approvalDecision: approved ? 'approved' : 'cancelled',
+      );
+      _safeNotify();
+    }
+
+    await bridge.upsertApproval(
+      id: approval.id,
+      taskId: approval.taskId,
+      title: approval.title,
+      reason: approval.description,
+      status: approved ? 'APPROVED' : 'CANCELLED',
+    );
+
     if (!approved) {
       await scheduler.markTaskStatus(
         approval.taskId,
         TaskStatus.cancelled,
-        stepLabel: 'Declined by user',
+        stepLabel: 'Cancelled by user',
       );
       _appendLocalAssistant('Cancelled "${approval.title}".', badge: 'Cancelled');
       return;
@@ -257,9 +451,9 @@ class AssistantOrchestrator extends ChangeNotifier {
         approval.taskId,
         sent ? TaskStatus.completed : TaskStatus.waiting,
         summary: res['reason']?.toString(),
-        stepLabel: sent ? 'Verified sent' : 'Awaiting manual send in WhatsApp',
+        stepLabel: sent ? 'Verified sent' : 'Chat opened — tap Send manually',
         verificationNote: res['status']?.toString() ?? '',
-        progress: sent ? 1.0 : 0.7,
+        progress: sent ? 1.0 : 0.75,
       );
       _appendLocalAssistant(
         res['reason']?.toString() ?? 'WhatsApp action finished.',
@@ -276,41 +470,47 @@ class AssistantOrchestrator extends ChangeNotifier {
     );
   }
 
-  /// Main entry point for every user message (typed or spoken).
+  Future<void> runGraceOfLordWorkflow({bool includeVideo = false}) async {
+    await submitUserMessage(
+      includeVideo
+          ? 'Prepare today\'s GRACE OF LORD marketing with video'
+          : 'Prepare today\'s GRACE OF LORD marketing',
+    );
+  }
+
   Future<void> submitUserMessage(String rawText, {bool fromVoice = false}) async {
     final text = rawText.trim();
     if (text.isEmpty || _busy) return;
 
     await _appendUser(text);
     _busy = true;
-    _voice = _voice.copyWith(phase: VoicePhase.thinking, detail: 'Thinking...');
-    notifyListeners();
+    _voice = _voice.copyWith(phase: VoicePhase.thinking, detail: 'Working...');
+    _safeNotify();
 
     try {
       if (!_aiConfig.hasGeminiKey) {
-        await _handleOfflineTurn(text, fromVoice: fromVoice);
+        await _handleDirectLocalCommand(text, fromVoice: fromVoice);
         return;
       }
       await _handleGeminiTurn(text, fromVoice: fromVoice);
     } catch (e) {
       await _appendPersistedAssistant(
-        'Something went wrong: $e',
+        'Action failed: $e',
         badge: 'Error',
-        speak: fromVoice && _speakReplies,
+        speak: (fromVoice || _voiceCallMode) && _speakReplies,
       );
     } finally {
       _busy = false;
       if (_voice.phase == VoicePhase.thinking) {
         _voice = _voice.copyWith(phase: VoicePhase.idle, detail: '');
       }
-      notifyListeners();
+      _safeNotify();
     }
   }
 
   Future<void> _handleGeminiTurn(String text, {required bool fromVoice}) async {
     final memories = await bridge.searchMemories('', limit: 15);
-    final storefront = (await bridge.getSetting('business_storefront_url')) ?? '';
-    final systemPrompt = _buildSystemInstruction(memories, storefront);
+    final systemPrompt = _buildSystemInstruction(memories, business.storefrontUrl);
 
     final history = _messages
         .where((m) => m.id != 'welcome' && (m.role == 'user' || m.role == 'assistant'))
@@ -327,30 +527,28 @@ class AssistantOrchestrator extends ChangeNotifier {
     ];
 
     final lower = text.toLowerCase();
-    final wantsScreenVision = _vision.active &&
-        (lower.contains('screen') ||
-            lower.contains('look at') ||
-            lower.contains('see this') ||
-            lower.contains('స్క్రీన్') ||
-            lower.contains('చూడు') ||
-            lower.contains('chudu'));
+    final isTrivial = RegExp(r'^(hi|hello|hey|thanks|thank you|ok|okay|bye|నమస్కారం|ధన్యవాదాలు)[.! ]*$')
+        .hasMatch(lower);
+    final attachFrame = _vision.active && !isTrivial;
 
     String? finalText;
     String? badge;
+    String? lastToolSummary;
+    bool anyToolFailed = false;
     ApprovalRequest? pendingApproval;
     int? verifyExportSince;
 
-    for (var step = 0; step < 5; step++) {
+    for (var step = 0; step < 8; step++) {
       final response = await bridge.aiGenerateWithTools(
         model: _aiConfig.model,
         systemInstruction: systemPrompt,
         contentsJson: jsonEncode(contents),
         toolsJson: tools.declarationsJson(),
-        attachScreenFrame: wantsScreenVision && step == 0,
+        attachScreenFrame: attachFrame && step == 0,
       );
 
       if (response['ok'] != true) {
-        finalText = response['error_message']?.toString() ?? 'Gemini request failed.';
+        finalText = response['error_message']?.toString() ?? 'Request failed.';
         badge = response['error_code']?.toString();
         break;
       }
@@ -359,7 +557,7 @@ class AssistantOrchestrator extends ChangeNotifier {
       final parsed = jsonDecode(rawJson) as Map<String, dynamic>;
       final candidates = (parsed['candidates'] as List?) ?? [];
       if (candidates.isEmpty) {
-        finalText = 'No response returned by the model. Please try rephrasing.';
+        finalText = 'No response returned. Please try rephrasing.';
         break;
       }
       final content = (candidates.first as Map)['content'] as Map<String, dynamic>?;
@@ -384,6 +582,9 @@ class AssistantOrchestrator extends ChangeNotifier {
         final name = fc['name']?.toString() ?? '';
         final args = (fc['args'] as Map?)?.map((k, v) => MapEntry(k.toString(), v)) ?? {};
         final dispatch = await tools.dispatch(name, args);
+        if (dispatch.payload['ok'] == false) anyToolFailed = true;
+        final reason = dispatch.payload['reason']?.toString();
+        if (reason != null && reason.isNotEmpty) lastToolSummary = reason;
         if (dispatch.statusBadge != null) badge = dispatch.statusBadge;
         if (dispatch.approval != null) pendingApproval = dispatch.approval;
         if (dispatch.verifyExportSinceMs != null) verifyExportSince = dispatch.verifyExportSinceMs;
@@ -397,30 +598,86 @@ class AssistantOrchestrator extends ChangeNotifier {
       contents.add({'role': 'user', 'parts': responseParts});
     }
 
+    final outputText = (finalText != null && finalText.isNotEmpty)
+        ? finalText
+        : lastToolSummary ??
+            (anyToolFailed
+                ? 'One or more steps failed before finishing.'
+                : 'Reached the maximum step limit before completing every step.');
+
     await _appendPersistedAssistant(
-      (finalText == null || finalText.isEmpty)
-          ? 'Done checking your request. Let me know what you want to do next.'
-          : finalText,
-      badge: badge,
+      outputText,
+      badge: badge ?? (anyToolFailed ? 'Partial / failed' : null),
       approval: pendingApproval,
       verifyExportSinceMs: verifyExportSince,
-      speak: fromVoice && _speakReplies,
+      speak: (fromVoice || _voiceCallMode) && _speakReplies,
     );
   }
 
-  /// Honest no-key mode: handles clear direct local device actions without
-  /// pretending to have full LLM reasoning.
-  Future<void> _handleOfflineTurn(String text, {required bool fromVoice}) async {
+  Future<void> _handleDirectLocalCommand(String text, {required bool fromVoice}) async {
     final lower = text.toLowerCase();
+    final shouldSpeak = (fromVoice || _voiceCallMode) && _speakReplies;
 
-    // Enforce explicit creative-tool routing even offline — NEVER substitute local generator!
+    if (lower.contains('grace of lord') && (lower.contains('marketing') || lower.contains('customer'))) {
+      final res = await tools.dispatch('run_grace_of_lord_marketing', {
+        'objective': text,
+        'include_video': lower.contains('video') || lower.contains('flow'),
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Finished workflow check.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower.contains('content pack') || lower.contains('social content') || lower.contains('captions')) {
+      final res = await tools.dispatch('generate_social_content_pack', {'objective': text});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Prepared draft content pack.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower.contains('pc status') || lower.contains('windows status') || lower.contains('check pc')) {
+      final res = await tools.dispatch('pc_status', {});
+      await _appendPersistedAssistant(
+        res.payload['ok'] == true
+            ? 'PC online: ${res.payload['os']} (${res.payload['disk_free_gb']} GB free).'
+            : (res.payload['reason']?.toString() ?? 'PC Companion unreachable.'),
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower.contains('dialog') || lower.contains('screen error')) {
+      final res = await tools.dispatch('detect_dialogs_and_errors', {});
+      await _appendPersistedAssistant(
+        res.payload['ok'] == true
+            ? 'Dialog active: ${res.payload['is_dialog']}. Errors: ${(res.payload['errors'] as List?)?.length ?? 0}.'
+            : (res.payload['reason']?.toString() ?? 'Could not inspect dialogs.'),
+        badge: res.payload['is_dialog'] == true ? 'Dialog found' : 'Screen checked',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower.contains('adobe express')) {
+      final res = await tools.dispatch('open_adobe_express_workflow', {'brief': text});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Checked Adobe Express.',
+        badge: res.statusBadge,
+        verifyExportSinceMs: res.verifyExportSinceMs,
+        speak: shouldSpeak,
+      );
+      return;
+    }
     if (lower.contains('canva') || text.contains('కాన్వా')) {
       final res = await tools.dispatch('open_canva_workflow', {'brief': text});
       await _appendPersistedAssistant(
         res.payload['reason']?.toString() ?? 'Checked Canva.',
         badge: res.statusBadge,
         verifyExportSinceMs: res.verifyExportSinceMs,
-        speak: fromVoice && _speakReplies,
+        speak: shouldSpeak,
       );
       return;
     }
@@ -430,7 +687,7 @@ class AssistantOrchestrator extends ChangeNotifier {
         res.payload['reason']?.toString() ?? 'Checked Google Flow.',
         badge: res.statusBadge,
         verifyExportSinceMs: res.verifyExportSinceMs,
-        speak: fromVoice && _speakReplies,
+        speak: shouldSpeak,
       );
       return;
     }
@@ -440,25 +697,142 @@ class AssistantOrchestrator extends ChangeNotifier {
         res.payload['reason']?.toString() ?? 'Checked CapCut.',
         badge: res.statusBadge,
         verifyExportSinceMs: res.verifyExportSinceMs,
-        speak: fromVoice && _speakReplies,
+        speak: shouldSpeak,
       );
       return;
     }
-    if (lower.contains('status') || lower.contains('permission') || lower.contains('స్థితి')) {
-      final readyCount = _permissions.where((p) => p.isReady || p.isPartial).length;
-      final activeCount = scheduler.activeTasks.length;
+    if (lower.contains('muse') || text.contains('మ్యూజ్')) {
+      final res = await tools.dispatch('open_muse_workflow', {'prompt': text});
       await _appendPersistedAssistant(
-        'Permissions ready: $readyCount/${_permissions.length}. Screen Vision: ${_vision.active ? 'Sharing' : 'Off'}. Active tasks: $activeCount. Add your Gemini API key in Settings for full English & Telugu natural-language control.',
-        badge: 'Offline status',
-        speak: fromVoice && _speakReplies,
+        res.payload['reason']?.toString() ?? 'Checked Muse.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    // Media controls.
+    if (lower == 'pause' || lower == 'pause music' || text.contains('పాజ్')) {
+      final res = await tools.dispatch('control_media', {'action': 'pause'});
+      await _appendPersistedAssistant(res.payload['reason']?.toString() ?? 'Paused.', badge: res.statusBadge, speak: shouldSpeak);
+      return;
+    }
+    if (lower == 'resume' || lower == 'resume music') {
+      final res = await tools.dispatch('control_media', {'action': 'resume'});
+      await _appendPersistedAssistant(res.payload['reason']?.toString() ?? 'Resumed.', badge: res.statusBadge, speak: shouldSpeak);
+      return;
+    }
+    if (lower == 'next' || lower == 'skip' || lower == 'next song') {
+      final res = await tools.dispatch('control_media', {'action': 'next'});
+      await _appendPersistedAssistant(res.payload['reason']?.toString() ?? 'Skipped.', badge: res.statusBadge, speak: shouldSpeak);
+      return;
+    }
+    if (lower.contains('volume up')) {
+      final res = await tools.dispatch('control_media', {'action': 'volume_up'});
+      await _appendPersistedAssistant(res.payload['reason']?.toString() ?? 'Volume up.', badge: res.statusBadge, speak: shouldSpeak);
+      return;
+    }
+    if (lower.contains('volume down')) {
+      final res = await tools.dispatch('control_media', {'action': 'volume_down'});
+      await _appendPersistedAssistant(res.payload['reason']?.toString() ?? 'Volume down.', badge: res.statusBadge, speak: shouldSpeak);
+      return;
+    }
+
+    // Safe dialer handoff ("Call Mom").
+    final callMatch = RegExp(r'^call\s+(.+)$', caseSensitive: false).firstMatch(text);
+    if (callMatch != null) {
+      final res = await tools.dispatch('dial_contact', {'contact_name': callMatch.group(1)!.trim()});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Opened dialer.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'back' || lower == 'go back' || text.contains('వెనక్కి') || lower.contains('venakki')) {
+      final res = await tools.dispatch('navigate_device', {'action': 'back'});
+      await _appendPersistedAssistant(
+        res.payload['ok'] == true ? 'Went back.' : (res.payload['reason']?.toString() ?? 'Could not navigate back.'),
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower == 'home' || lower == 'go home' || text.contains('హోమ్')) {
+      final res = await tools.dispatch('navigate_device', {'action': 'home'});
+      await _appendPersistedAssistant(
+        res.payload['ok'] == true ? 'Returned home.' : (res.payload['reason']?.toString() ?? 'Could not go home.'),
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower.contains('scroll down') || text.contains('కిందకు') || lower.contains('kindaku')) {
+      final res = await tools.dispatch('scroll_screen', {'direction': 'forward'});
+      await _appendPersistedAssistant(
+        res.payload['verified'] == true ? 'Scrolled down.' : (res.payload['reason']?.toString() ?? 'Could not scroll.'),
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower.contains('scroll up') || text.contains('పైకి') || lower.contains('paiki')) {
+      final res = await tools.dispatch('scroll_screen', {'direction': 'backward'});
+      await _appendPersistedAssistant(
+        res.payload['verified'] == true ? 'Scrolled up.' : (res.payload['reason']?.toString() ?? 'Could not scroll.'),
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    final openMatch = RegExp(r'^(?:open|launch)\s+(.+)$', caseSensitive: false).firstMatch(text);
+    if (openMatch != null) {
+      final target = openMatch.group(1)!.trim();
+      final res = await tools.dispatch('open_app', {'app_name': target});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Tried opening $target.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    final searchMatch = RegExp(r'^(?:search(?:\s+for)?|google)\s+(.+)$', caseSensitive: false).firstMatch(text);
+    if (searchMatch != null) {
+      final res = await tools.dispatch('search_web', {'query': searchMatch.group(1)!.trim()});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Opened search.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    final playMatch = RegExp(r'^play\s+(.+)$', caseSensitive: false).firstMatch(text);
+    if (playMatch != null) {
+      final res = await tools.dispatch('play_media', {'query': playMatch.group(1)!.trim()});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Opened media search.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower.contains('status') || lower.contains('permission') || text.contains('స్థితి')) {
+      final alertCount = alerts.length;
+      await _appendPersistedAssistant(
+        'Permissions: $grantedPermissionCount granted, $missingPermissionCount missing, $restrictedPermissionCount restricted. Screen Vision: ${_vision.active ? 'Sharing' : 'Off'}. Active tasks: ${scheduler.activeTasks.length}. Alerts: $alertCount.',
+        badge: 'Live status',
+        speak: shouldSpeak,
       );
       return;
     }
 
     await _appendPersistedAssistant(
-      'I\'m currently in offline mode. Add your Google Gemini API key in Settings for full English & Telugu understanding, multi-step planning, and screen vision analysis. Direct Canva, Google Flow, and CapCut launches still work right now.',
-      badge: 'API key needed',
-      speak: fromVoice && _speakReplies,
+      'I can directly run GRACE OF LORD marketing, call/search/media controls, navigate, and launch Muse, Canva, Adobe Express, Google Flow, or CapCut. Add your Gemini key in Settings for full English & Telugu conversation.',
+      badge: 'Offline mode',
+      speak: shouldSpeak,
     );
   }
 
@@ -466,23 +840,31 @@ class AssistantOrchestrator extends ChangeNotifier {
     final memLines = memories
         .map((m) => '- ${m['key_name']}: ${m['content']}')
         .join('\n');
+    final installedList = _aiApps
+        .where((a) => a['installed'] == true)
+        .map((a) => a['display_name'])
+        .join(', ');
     return '''
-You are JARVIS X, a calm, concise, deeply reliable personal Android AI assistant inspired by Muse UX.
+You are JARVIS X, a decisive, honest personal Android AI assistant and GRACE OF LORD business operations agent with a calm Muse-inspired tone. You are software, not human, and never claim emotions or consciousness.
 Language rules:
 - Understand English, Telugu Unicode (తెలుగు), and Tenglish (Romanized Telugu) seamlessly.
-- Reply in the same language style the user used, clearly and concisely (1-3 sentences when possible).
-Truthfulness & automation rules:
-- Opening an app is NEVER task completion. Always explain what was actually verified vs what still needs user action.
-- For Canva, Google Flow, or CapCut requests, ALWAYS use the matching external tool (`open_canva_workflow`, `open_google_flow_workflow`, `open_capcut_workflow`). NEVER substitute an internal generator.
-- When a storefront URL exists, call `fetch_product_details` to use real product info & real product photo before launching Canva.
-- For WhatsApp messages, look up the contact with `resolve_contact` (supports Telugu & English names) and call `send_whatsapp_message` (non-trusted contacts will automatically pause for user approval).
-- Never claim a message was sent or a file was exported unless the tool explicitly returned verified confirmation.
-- Never ask for permissions that are already granted; check `get_device_status` when unsure.
-Current state:
-- Screen Vision sharing active: ${_vision.active}
-- Storefront URL: ${storefrontUrl.isEmpty ? 'not set' : storefrontUrl}
-Saved user memories:
+- Reply briefly (1-3 clear sentences) in the same language style the user used.
+Orchestration & phone-native AI-to-AI rules:
+- Plan and execute ALL steps end-to-end instead of stopping after launching an app.
+- For multi-step marketing goals like "Prepare today's GRACE OF LORD marketing" or "Get customers for GRACE OF LORD", call `run_grace_of_lord_marketing`.
+- When asked to talk to another AI app on this phone (Muse, ChatGPT, Claude, Perplexity, Copilot, Google Flow), use `send_prompt_to_ai_app` (real Accessibility interaction, never fabricate replies!).
+- For Canva, Adobe Express, Google Flow, or CapCut requests, ALWAYS use its matching external tool and real product photo/data — NEVER substitute an internal generator.
+- Never invent orders, customers, traffic, revenue, reviews, or completed exports.
+- Execute routine actions immediately without asking "should I proceed?". Only pause when a tool returns `AWAITING_USER_APPROVAL` or genuine ambiguity exists.
+Live state:
+- Screen Vision active: ${_vision.active}
+- Installed AI/creative apps: ${installedList.isEmpty ? 'none detected yet' : installedList}
+- Fourthwall storefront URL: ${storefrontUrl.isEmpty ? 'not set' : storefrontUrl}
+- Messaging policy: ${policy.messagingPolicy.wire}
+Saved memories:
 ${memLines.isEmpty ? '(none yet)' : memLines}
+Evolution telemetry & verified workflows:
+${evolution.toPromptContext()}
 ''';
   }
 
@@ -496,7 +878,7 @@ ${memLines.isEmpty ? '(none yet)' : memLines}
         createdAt: DateTime.now().toUtc().toIso8601String(),
       ),
     );
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> _appendPersistedAssistant(
@@ -518,9 +900,15 @@ ${memLines.isEmpty ? '(none yet)' : memLines}
         verifyExportSinceMs: verifyExportSinceMs,
       ),
     );
-    notifyListeners();
+    _safeNotify();
     if (speak) {
       await bridge.speak(text);
+    } else if (_voiceCallMode && !_disposed) {
+      unawaited(Future<void>.delayed(const Duration(milliseconds: 260), () {
+        if (_voiceCallMode && !_busy && _voice.phase != VoicePhase.listening && !_disposed) {
+          unawaited(handleMicButtonTap());
+        }
+      }));
     }
   }
 
@@ -534,14 +922,25 @@ ${memLines.isEmpty ? '(none yet)' : memLines}
         statusBadge: badge,
       ),
     );
-    notifyListeners();
+    _safeNotify();
+  }
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _eventSub?.cancel();
-    scheduler.removeListener(notifyListeners);
+    scheduler.removeListener(_safeNotify);
+    delegation.removeListener(_safeNotify);
+    business.removeListener(_safeNotify);
+    evolution.removeListener(_safeNotify);
     scheduler.dispose();
+    delegation.dispose();
+    business.dispose();
+    evolution.dispose();
     super.dispose();
   }
 }

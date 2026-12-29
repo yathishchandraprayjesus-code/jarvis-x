@@ -72,7 +72,7 @@ void main() {
     });
 
     test('Trusted contact executes without approval card', () async {
-      bridge.settings['trusted_whatsapp_contacts'] = 'రాము, Mom';
+      await orchestrator.setTrustedContacts('రాము, Mom');
       final result = await orchestrator.tools.dispatch('send_whatsapp_message', {
         'contact_name': 'రాము',
         'message': 'Reached home',
@@ -247,6 +247,565 @@ void main() {
       expect(rebind.displayStatus, 'Re-toggle');
       expect(deniedPerm.isPermanentlyDenied, isTrue);
       expect(deniedPerm.displayStatus, 'Open Settings');
+    });
+  });
+
+  group('Muse, Screen Vision, Authorization & stuck-task fixes', () {
+    test('Muse opens native app when installed or falls back honestly to muse.ai', () async {
+      await orchestrator.submitUserMessage('Open Muse');
+      expect(bridge.calls.any((c) => c.startsWith('muse:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Opened muse.ai');
+
+      bridge.museInstalled = true;
+      await orchestrator.submitUserMessage('మ్యూజ్ తెరువు');
+      expect(orchestrator.messages.last.statusBadge, 'Opened Muse app');
+    });
+
+    test('Active Screen Vision attaches live frame automatically for non-trivial queries', () async {
+      bridge.aiConfig = const AiConfigStatus(hasGeminiKey: true);
+      bridge.visionStatus = const ScreenVisionStatus(active: true, width: 720, height: 1600, detail: 'Active');
+      await orchestrator.refreshStatus();
+
+      await orchestrator.submitUserMessage('What is this?');
+      expect(bridge.lastAttachScreenFrame, isTrue);
+
+      await orchestrator.submitUserMessage('hi');
+      expect(bridge.lastAttachScreenFrame, isFalse);
+    });
+
+    test('Export verification automatically closes waiting Canva task (no stuck task)', () async {
+      await orchestrator.submitUserMessage('Open Canva for a poster');
+      final waiting = orchestrator.scheduler.activeTasks;
+      expect(waiting.length, 1);
+      final startedMs = waiting.first.workflowStartedAtMs!;
+
+      bridge.lastExportCount = 1;
+      await orchestrator.verifyExportNow(startedMs);
+
+      expect(orchestrator.scheduler.activeTasks, isEmpty);
+      expect(orchestrator.scheduler.tasks.first.status, TaskStatus.completed);
+    });
+
+    test('AuthorizationPolicy matches partial Telugu/English trusted contacts and locks resolved approval cards', () async {
+      await orchestrator.setTrustedContacts('Ramu, రాము');
+      expect(orchestrator.policy.isTrustedContact('Ramu Anna'), isTrue);
+      expect(orchestrator.policy.shouldAutoSendWhatsApp('రాము అన్న'), isTrue);
+
+      await orchestrator.setMessagingPolicy(MessagingPolicy.alwaysAsk);
+      final res = await orchestrator.tools.dispatch('send_whatsapp_message', {
+        'contact_name': 'రాము',
+        'message': 'హలో',
+      });
+      expect(res.approval, isNotNull);
+      expect(orchestrator.scheduler.activeTasks.any((t) => t.id == res.approval!.taskId), isTrue);
+
+      // Resolving twice must NOT send twice.
+      await orchestrator.resolveApproval(res.approval!, approved: true);
+      final countAfterFirst = bridge.calls.where((c) => c.startsWith('whatsapp:')).length;
+      await orchestrator.resolveApproval(res.approval!, approved: true);
+      final countAfterSecond = bridge.calls.where((c) => c.startsWith('whatsapp:')).length;
+      expect(countAfterFirst, 1);
+      expect(countAfterSecond, 1);
+    });
+
+    test('Mic button skips repeated OS prompt when permission state has not changed', () async {
+      bridge.voiceStatus = const VoiceStatus(micGranted: false);
+      bridge.permissionsSnapshot = const [
+        PermissionItem(
+          key: 'microphone',
+          title: 'Microphone',
+          description: '',
+          state: 'DENIED_CAN_ASK',
+          dismissed: false,
+          settingsHint: 'App Info -> Permissions -> Microphone',
+          canAutoPrompt: false,
+        ),
+      ];
+      await orchestrator.refreshStatus();
+
+      await orchestrator.handleMicButtonTap();
+      expect(bridge.calls.contains('requestPermission:microphone'), isFalse);
+      expect(orchestrator.messages.last.statusBadge, 'Mic needed');
+    });
+
+    test('Direct English/Telugu navigation, search, and media commands execute without confirmation', () async {
+      await orchestrator.submitUserMessage('search weather Hyderabad');
+      expect(bridge.calls.contains('search:weather Hyderabad'), isTrue);
+
+      await orchestrator.submitUserMessage('play calm piano');
+      expect(bridge.calls.contains('play:calm piano'), isTrue);
+
+      await orchestrator.submitUserMessage('కిందకు స్క్రోల్ చెయ్యి');
+      expect(orchestrator.messages.last.statusBadge, 'Scrolled');
+    });
+  });
+
+  group('Phone-native AI-to-AI, GRACE OF LORD, Business & ProactiveMonitor', () {
+    test('send_prompt_to_ai_app reports AUTH_OR_CHECK_REQUIRED honestly without fabricating replies', () async {
+      final blocked = await orchestrator.tools.dispatch('send_prompt_to_ai_app', {
+        'app_key': 'muse',
+        'prompt': 'Suggest 3 US/UK organic concepts',
+      });
+      expect(bridge.calls.any((c) => c.startsWith('phoneAi:muse:')), isTrue);
+      expect(blocked.statusBadge, 'Sign-in required');
+      expect(blocked.payload['captured_response'], isNull);
+
+      bridge.phoneAiResult = {
+        'ok': true,
+        'status': 'RESPONSE_CAPTURED',
+        'captured_response': 'Observed real response from Muse screen.',
+        'reason': 'Captured real response from Muse.',
+      };
+      final captured = await orchestrator.tools.dispatch('send_prompt_to_ai_app', {
+        'app_key': 'muse',
+        'prompt': 'Suggest 3 US/UK organic concepts',
+      });
+      expect(captured.statusBadge, 'Response captured');
+      expect(captured.payload['captured_response'], 'Observed real response from Muse screen.');
+    });
+
+    test('discover_ai_apps syncs and returns installed capabilities', () async {
+      final res = await orchestrator.tools.dispatch('discover_ai_apps', {});
+      expect(res.payload['ok'], isTrue);
+      expect(res.payload['count'], bridge.storedAiApps.length);
+      expect(res.statusBadge, 'AI apps synced');
+    });
+
+    test('GRACE OF LORD marketing workflow captures AI response, avoids focus hijack, builds content pack, and closes on export verify', () async {
+      await orchestrator.business.saveStorefrontUrl('https://graceoflord.fourthwall.com');
+      expect(bridge.storedWebsiteMonitors.length, 1);
+
+      bridge.phoneAiResult = {
+        'ok': true,
+        'status': 'RESPONSE_CAPTURED',
+        'captured_response': 'Focus on minimal faith hoodies for UK commuters and US weekend wear.',
+        'reason': 'Captured real response from Muse (12 words, brief).',
+      };
+
+      final wf = await orchestrator.delegation.runGraceOfLordMarketingWorkflow(
+        storefrontUrl: orchestrator.business.storefrontUrl,
+        objective: 'Reach organic US/UK buyers',
+        includeVideo: true,
+      );
+
+      expect(bridge.calls.contains('phoneAi:muse:false'), isTrue);
+      expect(bridge.storedOvernightQueues.length, 1);
+      expect(wf.steps.length, 6);
+      expect(wf.steps.firstWhere((s) => s.id == 'audit').verified, isTrue);
+      expect(wf.steps.firstWhere((s) => s.id == 'discover').verified, isTrue);
+      expect(wf.steps.firstWhere((s) => s.id == 'research').verified, isTrue);
+      expect(wf.steps.firstWhere((s) => s.id == 'content_pack').verified, isTrue);
+      expect(wf.contentPack, contains('minimal faith hoodies'));
+      expect(wf.contentPack, contains('Faith Hoodie'));
+      // Canva opened once; Google Flow staged cleanly without ripping focus away.
+      expect(bridge.calls.where((c) => c.startsWith('google_flow:')).length, 0);
+      expect(wf.steps.firstWhere((s) => s.id == 'design').status, 'WAITING_USER');
+      expect(wf.steps.firstWhere((s) => s.id == 'video').status, 'WAITING_USER');
+      expect(wf.stage.name, 'working');
+
+      // Real export verification closes waiting creative steps in DelegationEngine.
+      final closed = await orchestrator.delegation.completeExportSteps(
+        DateTime.now().millisecondsSinceEpoch,
+        'Verified export: grace_post.png',
+      );
+      expect(closed, greaterThanOrEqualTo(1));
+      final updatedWf = orchestrator.delegation.workflows.firstWhere((w) => w.id == wf.id);
+      expect(updatedWf.stage.name, 'completed');
+    });
+
+    test('BusinessWorkspace persists storefront URL, website monitor, and real audit context', () async {
+      await orchestrator.business.saveStorefrontUrl('https://graceoflord.fourthwall.com');
+      final res = await orchestrator.business.runAudit();
+
+      expect(res['ok'], isTrue);
+      expect(bridge.storedWebsiteMonitors.first['url'], 'https://graceoflord.fourthwall.com');
+      final ctx = bridge.storedProjectContexts.firstWhere((p) => p['id'] == 'proj_grace_of_lord');
+      expect(ctx['status'], 'ACTIVE');
+      expect(ctx['summary'], contains('HTTP 200'));
+    });
+
+    test('Adobe Express, safe ACTION_DIAL handoff, and media controls dispatch properly', () async {
+      await orchestrator.submitUserMessage('Create a banner in Adobe Express');
+      expect(bridge.calls.any((c) => c.startsWith('adobe_express:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Opened Adobe Express');
+
+      await orchestrator.submitUserMessage('Call రాము');
+      expect(bridge.calls.contains('resolveContacts:రాము'), isTrue);
+      expect(bridge.calls.contains('dial:+919876543210'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Dialer opened');
+
+      await orchestrator.submitUserMessage('pause music');
+      expect(bridge.calls.contains('media:pause'), isTrue);
+      await orchestrator.submitUserMessage('volume up');
+      expect(bridge.calls.contains('media:volume_up'), isTrue);
+    });
+
+    test('Resolved approval IDs persist across orchestrator reload', () async {
+      await orchestrator.setMessagingPolicy(MessagingPolicy.alwaysAsk);
+      final res = await orchestrator.tools.dispatch('send_whatsapp_message', {
+        'contact_name': 'రాము',
+        'message': 'Test persistence',
+      });
+      final approval = res.approval!;
+      await orchestrator.resolveApproval(approval, approved: true);
+      expect(bridge.storedResolvedApprovalIds.contains(approval.id), isTrue);
+
+      final reloaded = AssistantOrchestrator(bridge: bridge);
+      await reloaded.initialize();
+      final countBefore = bridge.calls.where((c) => c.startsWith('whatsapp:')).length;
+      await reloaded.resolveApproval(approval, approved: true);
+      final countAfter = bridge.calls.where((c) => c.startsWith('whatsapp:')).length;
+      expect(countAfter, countBefore);
+      reloaded.dispose();
+    });
+
+    test('Voice Call mode starts listening and ends cleanly on stop phrase', () async {
+      await orchestrator.toggleVoiceCallMode();
+      expect(orchestrator.voiceCallMode, isTrue);
+      expect(bridge.calls.any((c) => c.startsWith('startListening:')), isTrue);
+
+      await orchestrator.toggleVoiceCallMode();
+      expect(orchestrator.voiceCallMode, isFalse);
+      expect(bridge.calls.contains('cancelListening'), isTrue);
+      expect(bridge.calls.contains('stopSpeaking'), isTrue);
+    });
+
+    test('ProactiveMonitor surfaces failed tasks, stuck tasks, rebind, Telugu TTS, and HTTP monitor alerts', () async {
+      final oldTime = DateTime.now().toUtc().subtract(const Duration(minutes: 45)).toIso8601String();
+      await bridge.upsertTask(
+        const AssistantTask(
+          id: 't_fail',
+          title: 'Broken export',
+          assignedAgent: 'creative_flow',
+          status: TaskStatus.failed,
+          errorMessage: 'Export missing',
+        ),
+      );
+      await bridge.upsertTask(
+        AssistantTask(
+          id: 't_stuck',
+          title: 'Pending Canva',
+          assignedAgent: 'creative_canva',
+          status: TaskStatus.waiting,
+          stepLabel: 'Awaiting export',
+          updatedAt: oldTime,
+        ),
+      );
+      bridge.voiceStatus = const VoiceStatus(
+        micGranted: true,
+        recognizerAvailable: true,
+        ttsReady: true,
+        locale: 'te-IN',
+        ttsTeluguStatus: 'MISSING_DATA',
+      );
+      bridge.storedWebsiteMonitors.add({
+        'id': 'mon_1',
+        'label': 'Storefront',
+        'url': 'https://graceoflord.fourthwall.com',
+        'last_status': 503,
+      });
+
+      await orchestrator.scheduler.loadPersisted();
+      await orchestrator.refreshStatus();
+
+      final ids = orchestrator.alerts.map((a) => a.id).toSet();
+      expect(ids, contains('failed_tasks'));
+      expect(ids, contains('stuck_t_stuck'));
+      expect(ids, contains('perm_rebind_accessibility'));
+      expect(ids, contains('telugu_tts'));
+      expect(ids, contains('mon_mon_1'));
+      expect(ids, contains('no_ai_key'));
+    });
+  });
+
+  group('Hardened multitasking, recovery, dialogs & Windows PC Companion', () {
+    test('Priority queue runs high before low and enforces maxConcurrent cap', () async {
+      final scheduler = ResourceScheduler(bridge, maxConcurrent: 1);
+      final order = <String>[];
+      final hold = Completer<void>();
+
+      await scheduler.submit(
+        title: 'Blocker',
+        assignedAgent: 'worker',
+        work: (token, update) async {
+          order.add('blocker');
+          await hold.future;
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await scheduler.submit(
+        title: 'Low Job',
+        assignedAgent: 'worker',
+        priority: TaskPriority.low,
+        work: (token, update) async {
+          order.add('low');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await scheduler.submit(
+        title: 'High Job',
+        assignedAgent: 'worker',
+        priority: TaskPriority.high,
+        work: (token, update) async {
+          order.add('high');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      hold.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(order, ['blocker', 'high', 'low']);
+      scheduler.dispose();
+    });
+
+    test('Dependency DAG waits for prerequisite and isolates failure cleanly', () async {
+      final scheduler = ResourceScheduler(bridge);
+      final order = <String>[];
+
+      final okDep = await scheduler.submit(
+        title: 'Prereq OK',
+        assignedAgent: 'worker',
+        work: (token, update) async {
+          order.add('dep_ok');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await scheduler.submit(
+        title: 'Child OK',
+        assignedAgent: 'worker',
+        dependsOn: [okDep.id],
+        work: (token, update) async {
+          order.add('child_ok');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      final failDep = await scheduler.submit(
+        title: 'Prereq Fail',
+        assignedAgent: 'worker',
+        maxRetries: 0,
+        work: (token, update) async => throw Exception('boom'),
+      );
+      final blockedChild = await scheduler.submit(
+        title: 'Child Blocked',
+        assignedAgent: 'worker',
+        dependsOn: [failDep.id],
+        work: (token, update) async {
+          order.add('should_not_run');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(order, ['dep_ok', 'child_ok']);
+      expect(scheduler.tasks.firstWhere((t) => t.id == blockedChild.id).status, TaskStatus.failed);
+      scheduler.dispose();
+    });
+
+    test('Transient error auto-retries and interrupted persisted tasks actually recover', () async {
+      final scheduler = ResourceScheduler(bridge);
+      var attempts = 0;
+      final autoRetryTask = await scheduler.submit(
+        title: 'Flaky Task',
+        assignedAgent: 'worker',
+        maxRetries: 1,
+        work: (token, update) async {
+          attempts++;
+          if (attempts == 1) throw Exception('transient glitch');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(attempts, 2);
+      expect(scheduler.tasks.firstWhere((t) => t.id == autoRetryTask.id).status, TaskStatus.completed);
+      scheduler.dispose();
+
+      // Simulate restart with an in-flight persisted task having recoveryKey='discover_ai_apps'.
+      bridge.storedTasks.add(
+        const AssistantTask(
+          id: 't_interrupted',
+          title: 'Scan AI apps',
+          status: TaskStatus.running,
+          assignedAgent: 'orchestrator',
+          recoveryKey: 'discover_ai_apps',
+        ),
+      );
+      final reloaded = AssistantOrchestrator(bridge: bridge);
+      await reloaded.initialize();
+      final paused = reloaded.scheduler.tasks.firstWhere((t) => t.id == 't_interrupted');
+      expect(paused.status, TaskStatus.paused);
+      expect(reloaded.scheduler.canRetryTask(paused), isTrue);
+
+      final restarted = await reloaded.scheduler.resumeTask('t_interrupted');
+      expect(restarted, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(reloaded.scheduler.tasks.firstWhere((t) => t.id == 't_interrupted').status, TaskStatus.completed);
+      reloaded.dispose();
+    });
+
+    test('Cancel on screen task propagates cancelPhoneAiSession, and PC/dialog/content tools work', () async {
+      final hold = Completer<void>();
+      final screenTask = await orchestrator.scheduler.submit(
+        title: 'Ask Muse',
+        assignedAgent: 'ai_to_ai',
+        exclusiveResource: DeviceResource.screen,
+        work: (token, update) async {
+          await hold.future;
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await orchestrator.scheduler.cancelTask(screenTask.id);
+      hold.complete();
+      expect(bridge.calls.contains('cancelPhoneAiSession'), isTrue);
+
+      await orchestrator.submitUserMessage('pc status');
+      expect(bridge.calls.contains('pc:system_status'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'PC online');
+
+      await orchestrator.submitUserMessage('prepare social content pack');
+      expect(orchestrator.messages.last.content, contains('GRACE OF LORD'));
+
+      await orchestrator.submitUserMessage('check screen errors');
+      expect(orchestrator.messages.last.statusBadge, 'Screen checked');
+    });
+  });
+
+  group('EvolutionEngine, dedupe guard, permission auto-resume & automations', () {
+    test('EvolutionEngine records real telemetry, ranks AI apps adaptively, persists checkpoints, and enforces guardrails', () async {
+      // Simulate 2 failures on muse and 2 successes on canva.
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'send_prompt_to_ai_app',
+        appKey: 'muse',
+        ok: false,
+        durationMs: 12000,
+        errorCode: 'AUTH_OR_CHECK_REQUIRED',
+        rootCause: 'Sign-in screen shown',
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'send_prompt_to_ai_app',
+        appKey: 'muse',
+        ok: false,
+        durationMs: 11000,
+        errorCode: 'AUTH_OR_CHECK_REQUIRED',
+        rootCause: 'Sign-in screen shown',
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'send_prompt_to_ai_app',
+        appKey: 'canva',
+        ok: true,
+        durationMs: 1200,
+        verified: true,
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'send_prompt_to_ai_app',
+        appKey: 'canva',
+        ok: true,
+        durationMs: 1000,
+        verified: true,
+      );
+
+      expect(orchestrator.evolution.totalRuns, 4);
+      expect(orchestrator.evolution.overallSuccessRate, 0.5);
+      expect(orchestrator.evolution.bestAlternativeAiApp('muse', bridge.storedAiApps), 'canva');
+
+      final diag = await orchestrator.tools.dispatch('run_self_diagnosis', {});
+      expect(diag.payload['ok'], isTrue);
+      expect((diag.payload['proposals'] as List).isNotEmpty, isTrue);
+
+      final cp = await orchestrator.evolution.createCheckpoint('Before tuning');
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'open_app',
+        ok: true,
+        durationMs: 200,
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'open_app',
+        ok: true,
+        durationMs: 180,
+      );
+      await orchestrator.evolution.recordToolRun(
+        toolName: 'open_app',
+        ok: true,
+        durationMs: 210,
+      );
+      final cmp = orchestrator.evolution.compareWithCheckpoint(cp.id);
+      expect(cmp['recommendation'], 'KEEP');
+
+      final rolledBack = await orchestrator.evolution.rollbackToCheckpoint(cp.id);
+      expect(rolledBack, isTrue);
+
+      // Verify persistence across orchestrator reload.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final reloaded = AssistantOrchestrator(bridge: bridge);
+      await reloaded.initialize();
+      expect(reloaded.evolution.totalRuns, 7);
+      expect(reloaded.evolution.checkpoints.length, 1);
+      expect(reloaded.evolution.toPromptContext(), contains('send_prompt_to_ai_app:muse'));
+      reloaded.dispose();
+    });
+
+    test('Duplicate execution guard returns existing active task for same dedupeKey', () async {
+      final hold = Completer<void>();
+      final first = await orchestrator.scheduler.submit(
+        title: 'Storefront Audit',
+        assignedAgent: 'business',
+        dedupeKey: 'audit_grace',
+        work: (token, update) async {
+          await hold.future;
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      final second = await orchestrator.scheduler.submit(
+        title: 'Storefront Audit Duplicate',
+        assignedAgent: 'business',
+        dedupeKey: 'audit_grace',
+        work: (token, update) async => const TaskExecutionOutcome(status: TaskStatus.completed),
+      );
+      expect(second.id, first.id);
+      hold.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    });
+
+    test('Tasks waiting on a permission auto-resume when permissions_changed reports granted', () async {
+      await orchestrator.scheduler.registerWaitingTask(
+        id: 't_wait_perm',
+        title: 'Scan AI apps after grant',
+        assignedAgent: 'orchestrator',
+        summary: 'Waiting for permission',
+        stepLabel: 'Needs accessibility',
+        waitingForPermission: 'accessibility',
+        recoveryKey: 'discover_ai_apps',
+      );
+      bridge.eventController.add({
+        'type': 'permissions_changed',
+        'permissions': [
+          {
+            'key': 'accessibility',
+            'title': 'Device Control',
+            'description': 'A11y',
+            'state': 'ENABLED_BOUND',
+            'dismissed': false,
+          },
+        ],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(orchestrator.scheduler.tasks.firstWhere((t) => t.id == 't_wait_perm').status, TaskStatus.completed);
+    });
+
+    test('schedule_automation, list_automations, and delete_automation persist cleanly', () async {
+      final created = await orchestrator.tools.dispatch('schedule_automation', {
+        'name': 'Daily GRACE check',
+        'trigger_type': 'on_resume',
+        'command': 'pc status',
+      });
+      expect(created.statusBadge, 'Scheduled');
+      final autoId = created.payload['id'].toString();
+
+      final listed = await orchestrator.tools.dispatch('list_automations', {});
+      expect(listed.payload['count'], 1);
+
+      final deleted = await orchestrator.tools.dispatch('delete_automation', {'id': autoId});
+      expect(deleted.payload['ok'], isTrue);
     });
   });
 }

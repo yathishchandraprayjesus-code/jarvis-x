@@ -8,20 +8,23 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
  * Hardened AccessibilityService performing real inspection, clicking, typing,
- * scrolling, and navigation with post-action verification.
+ * scrolling, and navigation with settle-retry loops and post-action verification.
  *
  * Security guarantees:
- * - Blocks sensitive screens (passwords, OTP, banking/wallet packages, permission dialogs).
+ * - Blocks sensitive screens (passwords, OTP, banking/wallet/UPI, auth, permissions).
+ * - Immediately clears cached Screen Vision frame whenever a sensitive window appears.
+ * - Checks node visibility (isVisibleToUser), hintText (API 26+), and interactive windows.
  * - Uses screenSignature diffing so every action reports verified ui_changed truthfully.
- * - Never declares a task complete merely for dispatching an action.
  */
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -50,6 +53,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg.isNotEmpty()) {
             activePackage = pkg
+            if (isSensitivePackage(pkg)) {
+                JarvisScreenCaptureService.clearCachedFrame()
+            }
         }
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
@@ -62,16 +68,29 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun inspectInternal(maxNodes: Int = 80): Map<String, Any?> {
-        val root = rootInActiveWindow
+    private fun bestInteractiveRoot(): AccessibilityNodeInfo? {
+        // Prefer active foreground app/dialog window, falling back to rootInActiveWindow.
+        val interactive = runCatching { windows }.getOrNull().orEmpty()
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { if (it.isActive) 2 else if (it.isFocused) 1 else 0 }
+        for (w in interactive) {
+            val r = runCatching { w.root }.getOrNull()
+            if (r != null) return r
+        }
+        return rootInActiveWindow
+    }
+
+    private fun inspectInternal(maxNodes: Int = 140): Map<String, Any?> {
+        val root = bestInteractiveRoot()
             ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
         val pkg = root.packageName?.toString().orEmpty()
         if (isSensitiveContext(pkg, root)) {
+            JarvisScreenCaptureService.clearCachedFrame()
             return mapOf(
                 "ok" to false,
                 "blocked_sensitive" to true,
                 "active_package" to pkg,
-                "reason" to "Blocked: current window is a password, OTP, wallet, or permission screen.",
+                "reason" to "Blocked: current window is a password, OTP, wallet, auth, or permission screen.",
             )
         }
         val elements = mutableListOf<Map<String, Any?>>()
@@ -81,27 +100,37 @@ class JarvisAccessibilityService : AccessibilityService() {
         stack.add(root)
         while (stack.isNotEmpty() && elements.size < maxNodes) {
             val node = stack.removeFirst()
+            val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val hint = nodeHint(node)
             val viewId = node.viewIdResourceName?.trim().orEmpty()
             val interactive = node.isClickable || node.isLongClickable || node.isEditable || node.isScrollable
-            if (text.isNotEmpty() || desc.isNotEmpty() || interactive) {
+            if (visible && (text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() || interactive)) {
                 node.getBoundsInScreen(bounds)
                 if (bounds.width() > 0 && bounds.height() > 0) {
-                    val label = text.ifEmpty { desc }
-                    if (label.isNotEmpty() && sigBuilder.length < 1500) {
+                    val label = text.ifEmpty { desc.ifEmpty { hint } }
+                    if (label.isNotEmpty() && sigBuilder.length < 1800) {
                         sigBuilder.append('|').append(label.take(40))
                     }
                     elements.add(
                         mapOf(
                             "text" to text.take(120),
                             "content_desc" to desc.take(120),
+                            "hint_text" to hint.take(80),
                             "view_id" to viewId.take(120),
                             "class_name" to node.className?.toString().orEmpty().substringAfterLast('.'),
                             "clickable" to node.isClickable,
                             "editable" to node.isEditable,
                             "scrollable" to node.isScrollable,
                             "enabled" to node.isEnabled,
+                            "checked" to if (Build.VERSION.SDK_INT >= 36) {
+                                node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
+                            } else {
+                                @Suppress("DEPRECATION")
+                                node.isChecked
+                            },
+                            "focused" to node.isFocused,
                             "center_x" to bounds.centerX(),
                             "center_y" to bounds.centerY(),
                         )
@@ -113,12 +142,16 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
         val signature = Integer.toHexString(sigBuilder.toString().hashCode())
+        val diagnostics = detectDialogsAndErrorsInternal(pkg, root)
         return mapOf(
             "ok" to true,
             "active_package" to pkg,
             "screen_signature" to signature,
             "elements" to elements,
             "element_count" to elements.size,
+            "is_dialog" to diagnostics["is_dialog"],
+            "dialogs" to diagnostics["dialogs"],
+            "errors" to diagnostics["errors"],
             "timestamp_ms" to System.currentTimeMillis(),
         )
     }
@@ -131,28 +164,48 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (query.isEmpty()) {
             return mapOf("ok" to false, "reason" to "Target label or view ID is required.")
         }
-        val root = rootInActiveWindow
-            ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
-        val pkg = root.packageName?.toString().orEmpty()
-        if (isSensitiveContext(pkg, root)) {
-            return mapOf(
-                "ok" to false,
-                "blocked_sensitive" to true,
-                "reason" to "Blocked: sensitive credential, wallet, or permission window.",
-            )
+
+        // Retry briefly to handle app-launch and animation transitions.
+        var root: AccessibilityNodeInfo? = null
+        var node: AccessibilityNodeInfo? = null
+        for (attempt in 0..2) {
+            root = bestInteractiveRoot()
+            if (root == null) {
+                Thread.sleep(220)
+                continue
+            }
+            val pkg = root.packageName?.toString().orEmpty()
+            if (isSensitiveContext(pkg, root)) {
+                JarvisScreenCaptureService.clearCachedFrame()
+                return mapOf(
+                    "ok" to false,
+                    "blocked_sensitive" to true,
+                    "reason" to "Blocked: sensitive credential, wallet, or permission window.",
+                )
+            }
+            node = findBestNode(root, query, preferEditable = false)
+            if (node != null) break
+            if (attempt < 2) Thread.sleep(260)
         }
-        val beforeSig = computeSignature(pkg, root)
-        val node = findBestNode(root, query, preferEditable = false)
+
+        val activeRoot = root
+            ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
+        val targetNode = node
             ?: return mapOf("ok" to false, "reason" to "Element '$query' is not visible on the current screen.")
-        if (node.isPassword) {
+
+        if (targetNode.isPassword) {
             return mapOf("ok" to false, "blocked_sensitive" to true, "reason" to "Refused to interact with password field.")
         }
-        val matchedLabel = node.text?.toString()?.ifBlank { null }
-            ?: node.contentDescription?.toString()?.ifBlank { null }
-            ?: node.viewIdResourceName
+
+        val pkg = activeRoot.packageName?.toString().orEmpty()
+        val beforeSig = computeSignature(pkg, activeRoot)
+        val matchedLabel = targetNode.text?.toString()?.ifBlank { null }
+            ?: targetNode.contentDescription?.toString()?.ifBlank { null }
+            ?: nodeHint(targetNode).ifBlank { null }
+            ?: targetNode.viewIdResourceName
             ?: query
 
-        val clickableNode = climbToClickable(node, longClick)
+        val clickableNode = climbToClickable(targetNode, longClick)
         var actionAccepted = false
         var usedGestureFallback = false
         if (clickableNode != null && clickableNode.isEnabled) {
@@ -162,14 +215,14 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
         if (!actionAccepted) {
             val rect = Rect()
-            node.getBoundsInScreen(rect)
+            targetNode.getBoundsInScreen(rect)
             if (rect.width() > 0 && rect.height() > 0) {
                 usedGestureFallback = dispatchTap(rect.centerX().toFloat(), rect.centerY().toFloat())
                 actionAccepted = usedGestureFallback
             }
         }
-        Thread.sleep(380)
-        val afterRoot = rootInActiveWindow
+        Thread.sleep(420)
+        val afterRoot = bestInteractiveRoot()
         val afterSig = if (afterRoot != null) computeSignature(afterRoot.packageName?.toString().orEmpty(), afterRoot) else ""
         val uiChanged = afterSig.isNotEmpty() && afterSig != beforeSig
         return mapOf(
@@ -192,44 +245,62 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (automationPaused) {
             return mapOf("ok" to false, "reason" to "Visual automation is paused by user.")
         }
-        val root = rootInActiveWindow
-            ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
-        val pkg = root.packageName?.toString().orEmpty()
-        if (isSensitiveContext(pkg, root)) {
-            return mapOf(
-                "ok" to false,
-                "blocked_sensitive" to true,
-                "reason" to "Blocked: sensitive credential, wallet, or permission window.",
-            )
+        var root: AccessibilityNodeInfo? = null
+        var node: AccessibilityNodeInfo? = null
+        for (attempt in 0..2) {
+            root = bestInteractiveRoot()
+            if (root == null) {
+                Thread.sleep(220)
+                continue
+            }
+            val pkg = root.packageName?.toString().orEmpty()
+            if (isSensitiveContext(pkg, root)) {
+                JarvisScreenCaptureService.clearCachedFrame()
+                return mapOf(
+                    "ok" to false,
+                    "blocked_sensitive" to true,
+                    "reason" to "Blocked: sensitive credential, wallet, or permission window.",
+                )
+            }
+            node = findBestNode(root, target.trim(), preferEditable = true)
+            if (node != null) break
+            if (attempt < 2) Thread.sleep(260)
         }
-        val node = findBestNode(root, target.trim(), preferEditable = true)
+
+        if (root == null) {
+            return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
+        }
+        val inputNode = node
             ?: return mapOf("ok" to false, "reason" to "No matching editable field found for '$target'.")
-        if (node.isPassword) {
+        if (inputNode.isPassword) {
             return mapOf("ok" to false, "blocked_sensitive" to true, "reason" to "Refused to type into password field.")
         }
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+
+        inputNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        inputNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        var applied = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        var applied = inputNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         var usedPasteFallback = false
         if (!applied) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             if (cm != null) {
                 val previous = cm.primaryClip
                 cm.setPrimaryClip(ClipData.newPlainText("jarvis_input", text))
-                usedPasteFallback = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                usedPasteFallback = inputNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 applied = usedPasteFallback
                 if (previous != null) {
-                    Thread.sleep(150)
+                    Thread.sleep(160)
                     runCatching { cm.setPrimaryClip(previous) }
                 }
             }
         }
-        Thread.sleep(250)
-        node.refresh()
-        val observed = node.text?.toString().orEmpty()
-        val verified = observed.contains(text.take(20), ignoreCase = false)
+        Thread.sleep(280)
+        inputNode.refresh()
+        val observed = inputNode.text?.toString().orEmpty()
+        val snippet = text.trim().take(20)
+        val verified = snippet.isNotEmpty() && observed.contains(snippet, ignoreCase = false)
         return mapOf(
             "ok" to applied,
             "typed" to text,
@@ -248,10 +319,11 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (automationPaused) {
             return mapOf("ok" to false, "reason" to "Visual automation is paused by user.")
         }
-        val root = rootInActiveWindow
+        val root = bestInteractiveRoot()
             ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
         val pkg = root.packageName?.toString().orEmpty()
         if (isSensitiveContext(pkg, root)) {
+            JarvisScreenCaptureService.clearCachedFrame()
             return mapOf("ok" to false, "blocked_sensitive" to true, "reason" to "Blocked on sensitive screen.")
         }
         val beforeSig = computeSignature(pkg, root)
@@ -270,8 +342,8 @@ class JarvisAccessibilityService : AccessibilityService() {
             usedSwipe = dispatchSwipe(x, yStart, x, yEnd)
             performed = usedSwipe
         }
-        Thread.sleep(380)
-        val afterRoot = rootInActiveWindow
+        Thread.sleep(400)
+        val afterRoot = bestInteractiveRoot()
         val afterSig = if (afterRoot != null) computeSignature(afterRoot.packageName?.toString().orEmpty(), afterRoot) else ""
         val uiChanged = afterSig.isNotEmpty() && afterSig != beforeSig
         return mapOf(
@@ -287,8 +359,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (automationPaused) {
             return mapOf("ok" to false, "reason" to "Visual automation is paused by user.")
         }
-        val root = rootInActiveWindow
+        val root = bestInteractiveRoot()
         if (root != null && isSensitiveContext(root.packageName?.toString().orEmpty(), root)) {
+            JarvisScreenCaptureService.clearCachedFrame()
             return mapOf("ok" to false, "blocked_sensitive" to true, "reason" to "Blocked on sensitive screen.")
         }
         val dm = resources.displayMetrics
@@ -299,8 +372,8 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
         val beforeSig = if (root != null) computeSignature(root.packageName?.toString().orEmpty(), root) else ""
         val ok = dispatchTap(px, py)
-        Thread.sleep(350)
-        val afterRoot = rootInActiveWindow
+        Thread.sleep(360)
+        val afterRoot = bestInteractiveRoot()
         val afterSig = if (afterRoot != null) computeSignature(afterRoot.packageName?.toString().orEmpty(), afterRoot) else ""
         return mapOf(
             "ok" to ok,
@@ -362,30 +435,44 @@ class JarvisAccessibilityService : AccessibilityService() {
         var firstEditable: AccessibilityNodeInfo? = null
         while (stack.isNotEmpty()) {
             val n = stack.removeFirst()
-            if (preferEditable && n.isEditable && firstEditable == null && !n.isPassword) {
-                firstEditable = n
-            }
-            val text = n.text?.toString()?.trim().orEmpty()
-            val desc = n.contentDescription?.toString()?.trim().orEmpty()
-            val id = n.viewIdResourceName?.trim().orEmpty()
-            if (query.isNotEmpty()) {
-                val exact = text.equals(query, ignoreCase = true) ||
-                    desc.equals(query, ignoreCase = true) ||
-                    id.endsWith(query, ignoreCase = true)
-                if (exact && (!preferEditable || n.isEditable)) return n
-                val contains = text.lowercase().contains(lower) ||
-                    desc.lowercase().contains(lower) ||
-                    id.lowercase().contains(lower)
-                if (contains && partialHit == null && (!preferEditable || n.isEditable)) {
-                    partialHit = n
+            val visible = runCatching { n.isVisibleToUser }.getOrDefault(true)
+            if (visible) {
+                if (preferEditable && n.isEditable && firstEditable == null && !n.isPassword) {
+                    firstEditable = n
+                }
+                val text = n.text?.toString()?.trim().orEmpty()
+                val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                val hint = nodeHint(n)
+                val id = n.viewIdResourceName?.trim().orEmpty()
+                if (query.isNotEmpty()) {
+                    val exact = text.equals(query, ignoreCase = true) ||
+                        desc.equals(query, ignoreCase = true) ||
+                        hint.equals(query, ignoreCase = true) ||
+                        id.endsWith(query, ignoreCase = true)
+                    val kindOk = if (preferEditable) n.isEditable else !n.isEditable
+                    if (exact && kindOk) return n
+                    val contains = text.lowercase().contains(lower) ||
+                        desc.lowercase().contains(lower) ||
+                        hint.lowercase().contains(lower) ||
+                        id.lowercase().contains(lower)
+                    if (contains && partialHit == null && kindOk) {
+                        partialHit = n
+                    }
                 }
             }
             for (i in n.childCount - 1 downTo 0) {
                 n.getChild(i)?.let { stack.addFirst(it) }
             }
         }
-        return partialHit ?: if (preferEditable && query.isEmpty()) firstEditable else null
+        return partialHit ?: if (preferEditable) firstEditable else null
     }
+
+    private fun nodeHint(node: AccessibilityNodeInfo): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.trim().orEmpty()
+        } else {
+            ""
+        }
 
     private fun climbToClickable(node: AccessibilityNodeInfo, longClick: Boolean): AccessibilityNodeInfo? {
         var cur: AccessibilityNodeInfo? = node
@@ -403,7 +490,8 @@ class JarvisAccessibilityService : AccessibilityService() {
         stack.add(root)
         while (stack.isNotEmpty()) {
             val n = stack.removeFirst()
-            if (n.isScrollable && n.isEnabled) return n
+            val visible = runCatching { n.isVisibleToUser }.getOrDefault(true)
+            if (visible && n.isScrollable && n.isEnabled) return n
             for (i in n.childCount - 1 downTo 0) {
                 n.getChild(i)?.let { stack.addFirst(it) }
             }
@@ -416,9 +504,11 @@ class JarvisAccessibilityService : AccessibilityService() {
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
         var seen = 0
-        while (stack.isNotEmpty() && seen < 60) {
+        while (stack.isNotEmpty() && seen < 70) {
             val n = stack.removeFirst()
-            val label = n.text?.toString()?.ifBlank { null } ?: n.contentDescription?.toString()
+            val label = n.text?.toString()?.ifBlank { null }
+                ?: n.contentDescription?.toString()?.ifBlank { null }
+                ?: nodeHint(n).ifBlank { null }
             if (!label.isNullOrBlank()) {
                 sb.append('|').append(label.take(32))
                 seen++
@@ -431,12 +521,11 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     private fun isSensitiveContext(pkg: String, root: AccessibilityNodeInfo): Boolean {
-        val p = pkg.lowercase()
-        if (SENSITIVE_PACKAGES.any { p.contains(it) }) return true
+        if (isSensitivePackage(pkg)) return true
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
         var scanned = 0
-        while (stack.isNotEmpty() && scanned < 80) {
+        while (stack.isNotEmpty() && scanned < 90) {
             val n = stack.removeFirst()
             if (n.isPassword) return true
             val label = ((n.text?.toString().orEmpty()) + " " + (n.contentDescription?.toString().orEmpty())).lowercase()
@@ -451,6 +540,94 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
         return false
+    }
+
+    private fun detectDialogsAndErrorsInternal(pkg: String, root: AccessibilityNodeInfo): Map<String, Any?> {
+        val dialogs = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        var isDialog = false
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var scanned = 0
+        while (stack.isNotEmpty() && scanned < 120) {
+            val n = stack.removeFirst()
+            val cls = n.className?.toString().orEmpty().lowercase()
+            if (cls.contains("dialog") || cls.contains("alertdialog") || cls.contains("popup")) {
+                isDialog = true
+            }
+            val text = n.text?.toString()?.trim().orEmpty()
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            val combined = if (text.isNotEmpty()) text else desc
+            if (combined.isNotEmpty()) {
+                val low = combined.lowercase()
+                if (DIALOG_MARKERS.any { low.contains(it) } && dialogs.size < 6) {
+                    dialogs.add(combined.take(120))
+                    if (low.contains("allow") || low.contains("cancel") || low.contains("dismiss") || low.contains("ok")) {
+                        isDialog = true
+                    }
+                }
+                if (ERROR_MARKERS.any { low.contains(it) } && errors.size < 6) {
+                    errors.add(combined.take(140))
+                }
+            }
+            scanned++
+            for (i in n.childCount - 1 downTo 0) {
+                n.getChild(i)?.let { stack.addFirst(it) }
+            }
+        }
+        return mapOf(
+            "ok" to true,
+            "active_package" to pkg,
+            "is_dialog" to isDialog,
+            "dialogs" to dialogs,
+            "errors" to errors,
+        )
+    }
+
+    private fun performImeEnterInternal(): Map<String, Any?> {
+        if (automationPaused) {
+            return mapOf("ok" to false, "reason" to "Visual automation is paused by user.")
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return mapOf("ok" to false, "reason" to "IME Enter action requires Android 11+.")
+        }
+        val root = bestInteractiveRoot()
+            ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
+        val pkg = root.packageName?.toString().orEmpty()
+        if (isSensitiveContext(pkg, root)) {
+            JarvisScreenCaptureService.clearCachedFrame()
+            return mapOf("ok" to false, "blocked_sensitive" to true, "reason" to "Blocked on sensitive screen.")
+        }
+        val editable = findFocusedEditable(root) ?: findBestNode(root, "", preferEditable = true)
+            ?: return mapOf("ok" to false, "reason" to "No editable prompt field found for IME Enter.")
+        if (editable.isPassword) {
+            return mapOf("ok" to false, "blocked_sensitive" to true, "reason" to "Refused on password field.")
+        }
+        val beforeSig = computeSignature(pkg, root)
+        val ok = editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        Thread.sleep(420)
+        val afterRoot = bestInteractiveRoot()
+        val afterSig = if (afterRoot != null) computeSignature(afterRoot.packageName?.toString().orEmpty(), afterRoot) else ""
+        val uiChanged = afterSig.isNotEmpty() && afterSig != beforeSig
+        return mapOf(
+            "ok" to ok,
+            "ui_changed" to uiChanged,
+            "verified" to (ok && uiChanged),
+            "reason" to if (ok && uiChanged) "Submitted via keyboard Enter and verified screen updated." else "IME Enter sent (change unverified).",
+        )
+    }
+
+    private fun findFocusedEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        while (stack.isNotEmpty()) {
+            val n = stack.removeFirst()
+            if (n.isEditable && (n.isFocused || n.isAccessibilityFocused)) return n
+            for (i in n.childCount - 1 downTo 0) {
+                n.getChild(i)?.let { stack.addFirst(it) }
+            }
+        }
+        return null
     }
 
     companion object {
@@ -468,11 +645,21 @@ class JarvisAccessibilityService : AccessibilityService() {
         @Volatile
         var automationPaused: Boolean = false
 
-        private val SENSITIVE_PACKAGES = listOf(
+        private val DIALOG_MARKERS = listOf(
+            "allow ", "don't allow", "not now", "try again", "dismiss", "cancel", "grant permission", "update required",
+        )
+
+        private val ERROR_MARKERS = listOf(
+            "something went wrong", "failed to", "unable to", "not responding", "error occurred",
+            "no internet", "network error", "connection lost", "timed out", "rate limit", "try again later",
+        )
+
+        private val SENSITIVE_PACKAGE_TOKENS = listOf(
             "permissioncontroller",
             "packageinstaller",
             "wallet",
-            "bank",
+            "banking",
+            ".bank",
             "phonepe",
             "googlepay",
             "paisa",
@@ -480,19 +667,37 @@ class JarvisAccessibilityService : AccessibilityService() {
             "bhim",
             "keyguard",
             "biometric",
-            "auth",
+            "gms.auth",
+            "authenticator",
         )
+
+        private fun isSensitivePackage(pkg: String): Boolean {
+            val p = pkg.lowercase()
+            return SENSITIVE_PACKAGE_TOKENS.any { p.contains(it) }
+        }
 
         fun isBound(): Boolean = instance != null
 
         fun isSensitiveWindowActive(): Boolean {
             val svc = instance ?: return false
-            val root = svc.rootInActiveWindow ?: return false
+            val root = svc.bestInteractiveRoot() ?: return false
             return svc.isSensitiveContext(root.packageName?.toString().orEmpty(), root)
         }
 
         fun inspectScreen(): Map<String, Any?> =
             instance?.inspectInternal()
+                ?: mapOf("ok" to false, "reason" to "Device Control (Accessibility) is not active.")
+
+        fun detectDialogsAndErrors(): Map<String, Any?> {
+            val svc = instance
+                ?: return mapOf("ok" to false, "reason" to "Device Control (Accessibility) is not active.")
+            val root = svc.bestInteractiveRoot()
+                ?: return mapOf("ok" to false, "reason" to "No active Accessibility window available.")
+            return svc.detectDialogsAndErrorsInternal(root.packageName?.toString().orEmpty(), root)
+        }
+
+        fun performImeEnter(): Map<String, Any?> =
+            instance?.performImeEnterInternal()
                 ?: mapOf("ok" to false, "reason" to "Device Control (Accessibility) is not active.")
 
         fun clickText(target: String, longClick: Boolean = false): Map<String, Any?> =

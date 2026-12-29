@@ -1,11 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/delegation_engine.dart';
 import '../core/models.dart';
 import '../core/orchestrator.dart';
 import 'jarvis_theme.dart';
 
-/// Compact live multitasking sheet showing concurrent tasks with pause,
-/// resume, cancel, resource lock badge, and verification status.
+/// Compact live multitasking sheet displaying delegated AI-to-AI workflow stages
+/// (Planning, Delegating, Working, Reviewing, Completed, Failed) and individual tasks.
 class TasksSheet extends StatelessWidget {
   const TasksSheet({super.key, required this.orchestrator});
 
@@ -17,6 +18,7 @@ class TasksSheet extends StatelessWidget {
       listenable: orchestrator,
       builder: (context, _) {
         final tasks = orchestrator.scheduler.tasks;
+        final workflows = orchestrator.delegation.workflows;
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
@@ -55,13 +57,13 @@ class TasksSheet extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                if (tasks.isEmpty)
+                const SizedBox(height: 14),
+                if (tasks.isEmpty && workflows.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 32),
                     child: Center(
                       child: Text(
-                        'No tasks yet. Background and external app workflows appear here.',
+                        'No tasks yet. Background, AI-to-AI, and external app workflows appear here.',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: JarvisTheme.textSecondary, fontSize: 14),
                       ),
@@ -70,16 +72,65 @@ class TasksSheet extends StatelessWidget {
                 else
                   ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(context).height * 0.55,
+                      maxHeight: MediaQuery.sizeOf(context).height * 0.62,
                     ),
-                    child: ListView.separated(
+                    child: ListView(
                       shrinkWrap: true,
-                      itemCount: tasks.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 10),
-                      itemBuilder: (context, idx) => _TaskCard(
-                        task: tasks[idx],
-                        orchestrator: orchestrator,
-                      ),
+                      children: [
+                        if (workflows.isNotEmpty) ...[
+                          const Text(
+                            'Workflows',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final wf in workflows)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _WorkflowCard(workflow: wf, orchestrator: orchestrator),
+                            ),
+                          const SizedBox(height: 8),
+                        ],
+                        if (tasks.isNotEmpty) ...[
+                          const Text(
+                            'Device Tasks',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final t in tasks)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _TaskCard(task: t, orchestrator: orchestrator),
+                            ),
+                        ],
+                        if (orchestrator.automations.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Automations',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final a in orchestrator.automations)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                '• ${a['name']} (${a['trigger_type']}): ${a['command']}',
+                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+                              ),
+                            ),
+                        ],
+                      ],
                     ),
                   ),
               ],
@@ -87,6 +138,112 @@ class TasksSheet extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _WorkflowCard extends StatelessWidget {
+  const _WorkflowCard({required this.workflow, required this.orchestrator});
+
+  final DelegatedWorkflow workflow;
+  final AssistantOrchestrator orchestrator;
+
+  @override
+  Widget build(BuildContext context) {
+    final stageColor = switch (workflow.stage) {
+      DelegationStage.completed => JarvisTheme.accent,
+      DelegationStage.failed => JarvisTheme.danger,
+      DelegationStage.reviewing => JarvisTheme.thinking,
+      _ => JarvisTheme.warning,
+    };
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: JarvisTheme.surfaceRaised,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: JarvisTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  workflow.title,
+                  style: const TextStyle(color: JarvisTheme.textPrimary, fontSize: 15, fontWeight: FontWeight.w500),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: stageColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  workflow.stage.label,
+                  style: TextStyle(color: stageColor, fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          if (workflow.reviewSummary.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(workflow.reviewSummary, style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12)),
+          ],
+          const SizedBox(height: 8),
+          for (final step in workflow.steps)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    step.verified
+                        ? Icons.check_circle_rounded
+                        : (step.status == 'FAILED' || step.status == 'CANCELLED'
+                            ? Icons.error_outline_rounded
+                            : Icons.schedule_rounded),
+                    size: 14,
+                    color: step.verified
+                        ? JarvisTheme.accent
+                        : (step.status == 'FAILED' || step.status == 'CANCELLED'
+                            ? JarvisTheme.danger
+                            : JarvisTheme.warning),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${step.title}${step.outputSummary.isNotEmpty ? ' — ${step.outputSummary}' : ''}',
+                      style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (workflow.stage != DelegationStage.completed) ...[
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => orchestrator.delegation.retryWorkflow(workflow.id),
+                  child: const Text('Retry', style: TextStyle(fontSize: 12)),
+                ),
+                if (workflow.stage != DelegationStage.failed)
+                  TextButton(
+                    onPressed: () => orchestrator.delegation.cancelWorkflow(workflow.id),
+                    style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
+                    child: const Text('Cancel', style: TextStyle(fontSize: 12)),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -164,17 +321,29 @@ class _TaskCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ],
-          if (task.status.isActive) ...[
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: task.progress > 0 ? task.progress : null,
-                minHeight: 3,
-                backgroundColor: JarvisTheme.border,
-                valueColor: AlwaysStoppedAnimation<Color>(badgeColor),
-              ),
+          if (task.priority == TaskPriority.high || task.dependsOn.isNotEmpty || task.retryCount > 0) ...[
+            const SizedBox(height: 6),
+            Text(
+              [
+                if (task.priority == TaskPriority.high) 'High priority',
+                if (task.dependsOn.isNotEmpty) '${task.dependsOn.length} prerequisite(s)',
+                if (task.retryCount > 0) 'Retries: ${task.retryCount}',
+              ].join(' • '),
+              style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
             ),
+          ],
+          if (task.status.isActive || orchestrator.scheduler.canRetryTask(task)) ...[
+            const SizedBox(height: 10),
+            if (task.status.isActive)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: task.progress > 0 ? task.progress : null,
+                  minHeight: 3,
+                  backgroundColor: JarvisTheme.border,
+                  valueColor: AlwaysStoppedAnimation<Color>(badgeColor),
+                ),
+              ),
             const SizedBox(height: 8),
             Row(
               children: [
@@ -197,16 +366,25 @@ class _TaskCard extends StatelessWidget {
                     onPressed: () => orchestrator.scheduler.pauseTask(task.id),
                     child: const Text('Pause', style: TextStyle(fontSize: 12)),
                   ),
-                if (task.status == TaskStatus.paused)
+                if (task.status == TaskStatus.paused && !orchestrator.scheduler.canRetryTask(task))
                   TextButton(
                     onPressed: () => orchestrator.scheduler.resumeTask(task.id),
                     child: const Text('Resume', style: TextStyle(fontSize: 12)),
                   ),
-                TextButton(
-                  onPressed: () => orchestrator.scheduler.cancelTask(task.id),
-                  style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
-                  child: const Text('Cancel', style: TextStyle(fontSize: 12)),
-                ),
+                if (orchestrator.scheduler.canRetryTask(task))
+                  TextButton(
+                    onPressed: () => orchestrator.scheduler.resumeTask(task.id),
+                    child: Text(
+                      task.status == TaskStatus.failed ? 'Retry' : 'Resume / Retry',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                if (task.status.isActive)
+                  TextButton(
+                    onPressed: () => orchestrator.scheduler.cancelTask(task.id),
+                    style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
+                    child: const Text('Cancel', style: TextStyle(fontSize: 12)),
+                  ),
               ],
             ),
           ],

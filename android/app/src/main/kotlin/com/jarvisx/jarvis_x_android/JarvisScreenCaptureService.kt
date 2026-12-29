@@ -27,12 +27,12 @@ import kotlin.math.min
 /**
  * Android 14+ compliant single-session MediaProjection screen vision service.
  *
- * Key reliability fixes:
- * - Consumes (resultCode, resultData) strictly once per user consent dialog.
- * - Registers MediaProjection.Callback.onStop() so lock-screen or OS revocation
- *   immediately tears down resources and pushes updated state to Flutter UI.
+ * Reliability upgrades:
+ * - Retries acquireLatestImage briefly and caches the most recent non-sensitive
+ *   frame (TTL 15s) so static Samsung screens don't fail with "no new frame yet".
+ * - Clears cached frame immediately on sensitive screens, pause, stop, or lock.
  * - Handles ImageReader rowStride padding safely for Samsung GPU buffers.
- * - Refuses capture automatically on sensitive password/OTP/wallet windows.
+ * - Consumes (resultCode, resultData) strictly once per user consent dialog.
  */
 class JarvisScreenCaptureService : Service() {
 
@@ -65,7 +65,6 @@ class JarvisScreenCaptureService : Service() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(EXTRA_RESULT_DATA)
         }
-        // Clear consent Intent reference from the start Intent immediately.
         intent.removeExtra(EXTRA_RESULT_DATA)
 
         if (resultCode != Activity.RESULT_OK || resultData == null) {
@@ -104,6 +103,13 @@ class JarvisScreenCaptureService : Service() {
             }
             mp.registerCallback(callback, handler)
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            reader.setOnImageAvailableListener({ r ->
+                if (!paused && !JarvisAccessibilityService.isSensitiveWindowActive()) {
+                    decodeAndCacheLatest(r, 72)
+                } else {
+                    clearCachedFrame()
+                }
+            }, handler)
             val vd = mp.createVirtualDisplay(
                 "JARVIS_X_Screen_Vision",
                 width,
@@ -190,6 +196,7 @@ class JarvisScreenCaptureService : Service() {
         private const val CHANNEL_ID = "jarvis_x_screen_vision"
         private const val NOTIFICATION_ID = 102
         private const val MAX_DIM_PX = 960
+        private const val FRAME_CACHE_TTL_MS = 15_000L
         const val ACTION_STOP = "com.jarvisx.jarvis_x_android.STOP_SCREEN_CAPTURE"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_RESULT_DATA = "resultData"
@@ -212,6 +219,15 @@ class JarvisScreenCaptureService : Service() {
         @Volatile
         private var lastDetail: String = "Off"
 
+        @Volatile
+        private var cachedJpegBase64: String? = null
+
+        @Volatile
+        private var cachedWidth: Int = 0
+
+        @Volatile
+        private var cachedHeight: Int = 0
+
         private var mediaProjection: MediaProjection? = null
         private var projectionCallback: MediaProjection.Callback? = null
         private var virtualDisplay: VirtualDisplay? = null
@@ -220,8 +236,15 @@ class JarvisScreenCaptureService : Service() {
 
         fun isActive(): Boolean = active
 
+        fun clearCachedFrame() {
+            cachedJpegBase64 = null
+            cachedWidth = 0
+            cachedHeight = 0
+        }
+
         fun setPaused(value: Boolean) {
             paused = value
+            if (paused) clearCachedFrame()
             lastDetail = if (!active) "Off" else if (paused) "Paused" else "Active (${captureWidth}x${captureHeight})"
             emitState()
         }
@@ -232,6 +255,11 @@ class JarvisScreenCaptureService : Service() {
             "width" to captureWidth,
             "height" to captureHeight,
             "last_captured_at_ms" to lastCapturedAtMs,
+            "has_cached_frame" to (cachedJpegBase64 != null),
+            "frame_hash" to lastFrameHashHex,
+            "frame_diff_score" to lastFrameDiffScore,
+            "frame_changed" to lastFrameChanged,
+            "secure_or_blank_frame" to lastFrameBlankOrSecure,
             "detail" to lastDetail,
         )
 
@@ -240,24 +268,24 @@ class JarvisScreenCaptureService : Service() {
             tearDown("Screen sharing stopped.")
         }
 
+        @Volatile
+        private var lastFrameHash: LongArray? = null
+
+        @Volatile
+        private var lastFrameHashHex: String = ""
+
+        @Volatile
+        private var lastFrameDiffScore: Double = 0.0
+
+        @Volatile
+        private var lastFrameChanged: Boolean = true
+
+        @Volatile
+        private var lastFrameBlankOrSecure: Boolean = false
+
         @Synchronized
-        fun captureFrameBase64Jpeg(quality: Int = 72): Map<String, Any?> {
-            if (!active || imageReader == null) {
-                return mapOf("ok" to false, "reason" to "Screen Vision is off. Tap Screen Vision to share this session.")
-            }
-            if (paused) {
-                return mapOf("ok" to false, "reason" to "Screen Vision is paused.")
-            }
-            if (JarvisAccessibilityService.isSensitiveWindowActive()) {
-                return mapOf(
-                    "ok" to false,
-                    "blocked_sensitive" to true,
-                    "reason" to "Screen capture blocked on sensitive password, OTP, payment, or permission screen.",
-                )
-            }
-            val reader = imageReader ?: return mapOf("ok" to false, "reason" to "ImageReader unavailable.")
-            val image = runCatching { reader.acquireLatestImage() }.getOrNull()
-                ?: return mapOf("ok" to false, "reason" to "No new screen frame yet. Scroll or tap once and retry.")
+        private fun decodeAndCacheLatest(reader: ImageReader, quality: Int): Map<String, Any?>? {
+            val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return null
             return try {
                 val plane = image.planes[0]
                 val buffer = plane.buffer
@@ -274,19 +302,61 @@ class JarvisScreenCaptureService : Service() {
                 } else {
                     rawBitmap
                 }
+                val metrics = computeLumaGrid(cropped)
+                val prevGrid = lastFrameHash
+                val diffScore = if (prevGrid != null && prevGrid.size == metrics.grid.size) {
+                    var sum = 0.0
+                    for (i in prevGrid.indices) {
+                        sum += kotlin.math.abs(metrics.grid[i] - prevGrid[i]) / 255.0
+                    }
+                    sum / prevGrid.size.toDouble()
+                } else {
+                    1.0
+                }
+                lastFrameHash = metrics.grid
+                lastFrameHashHex = metrics.hex
+                lastFrameDiffScore = diffScore
+                lastFrameChanged = diffScore >= 0.015
+                lastFrameBlankOrSecure = metrics.mean < 2.0 && metrics.variance < 1.0
+
+                if (lastFrameBlankOrSecure) {
+                    clearCachedFrame()
+                    lastCapturedAtMs = System.currentTimeMillis()
+                    return mapOf(
+                        "ok" to false,
+                        "mime_type" to "image/jpeg",
+                        "base64" to null,
+                        "width" to cropped.width,
+                        "height" to cropped.height,
+                        "frame_hash" to metrics.hex,
+                        "frame_diff_score" to diffScore,
+                        "frame_changed" to lastFrameChanged,
+                        "secure_or_blank_frame" to true,
+                        "reason" to "Captured frame is blank or protected by FLAG_SECURE.",
+                    ).also { cropped.recycle() }
+                }
+
                 val baos = ByteArrayOutputStream()
                 cropped.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(45, 90), baos)
                 val w = cropped.width
                 val h = cropped.height
                 cropped.recycle()
+                val encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                cachedJpegBase64 = encoded
+                cachedWidth = w
+                cachedHeight = h
                 lastCapturedAtMs = System.currentTimeMillis()
-                emitState()
                 mapOf(
                     "ok" to true,
                     "mime_type" to "image/jpeg",
-                    "base64" to Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP),
+                    "base64" to encoded,
                     "width" to w,
                     "height" to h,
+                    "frame_hash" to metrics.hex,
+                    "frame_diff_score" to diffScore,
+                    "frame_changed" to lastFrameChanged,
+                    "secure_or_blank_frame" to false,
+                    "reason" to "Captured live screen frame.",
                 )
             } catch (e: Exception) {
                 mapOf("ok" to false, "reason" to "Frame decode failed: ${e.message ?: "unknown"}")
@@ -295,8 +365,100 @@ class JarvisScreenCaptureService : Service() {
             }
         }
 
+        private class LumaMetrics(
+            val grid: LongArray,
+            val hex: String,
+            val mean: Double,
+            val variance: Double,
+        )
+
+        private fun computeLumaGrid(bitmap: Bitmap): LumaMetrics {
+            val gridSize = 8
+            val values = LongArray(gridSize * gridSize)
+            val w = bitmap.width.coerceAtLeast(1)
+            val h = bitmap.height.coerceAtLeast(1)
+            var sum = 0.0
+            var idx = 0
+            for (gy in 0 until gridSize) {
+                val py = ((gy + 0.5) * h / gridSize).toInt().coerceIn(0, h - 1)
+                for (gx in 0 until gridSize) {
+                    val px = ((gx + 0.5) * w / gridSize).toInt().coerceIn(0, w - 1)
+                    val color = bitmap.getPixel(px, py)
+                    val r = (color shr 16) and 0xFF
+                    val g = (color shr 8) and 0xFF
+                    val b = color and 0xFF
+                    val luma = ((r * 299 + g * 587 + b * 114) / 1000).toLong()
+                    values[idx++] = luma
+                    sum += luma.toDouble()
+                }
+            }
+            val mean = sum / values.size.toDouble()
+            var varSum = 0.0
+            for (v in values) {
+                val d = v.toDouble() - mean
+                varSum += d * d
+            }
+            val variance = varSum / values.size.toDouble()
+            var hashBits = 0L
+            for (i in 0 until min(values.size, 64)) {
+                if (values[i].toDouble() >= mean) {
+                    hashBits = hashBits or (1L shl i)
+                }
+            }
+            return LumaMetrics(values, java.lang.Long.toHexString(hashBits), mean, variance)
+        }
+
+        @Synchronized
+        fun captureFrameBase64Jpeg(quality: Int = 72): Map<String, Any?> {
+            if (!active || imageReader == null) {
+                clearCachedFrame()
+                return mapOf("ok" to false, "reason" to "Screen Vision is off. Tap Vision in the header to start sharing.")
+            }
+            if (paused) {
+                clearCachedFrame()
+                return mapOf("ok" to false, "reason" to "Screen Vision is paused.")
+            }
+            if (JarvisAccessibilityService.isSensitiveWindowActive()) {
+                clearCachedFrame()
+                return mapOf(
+                    "ok" to false,
+                    "blocked_sensitive" to true,
+                    "reason" to "Screen capture blocked on sensitive password, OTP, payment, or permission screen.",
+                )
+            }
+
+            val reader = imageReader ?: return mapOf("ok" to false, "reason" to "ImageReader unavailable.")
+            // Try fresh frame first (short retry for Samsung VirtualDisplay settle).
+            repeat(3) { attempt ->
+                val fresh = decodeAndCacheLatest(reader, quality)
+                if (fresh != null) {
+                    emitState()
+                    return fresh
+                }
+                if (attempt < 2) runCatching { Thread.sleep(90) }
+            }
+
+            // Use cached frame for static screens if recent & still non-sensitive.
+            val cached = cachedJpegBase64
+            val ageMs = System.currentTimeMillis() - lastCapturedAtMs
+            if (cached != null && ageMs in 0..FRAME_CACHE_TTL_MS) {
+                return mapOf(
+                    "ok" to true,
+                    "mime_type" to "image/jpeg",
+                    "base64" to cached,
+                    "width" to cachedWidth,
+                    "height" to cachedHeight,
+                    "cached_frame" to true,
+                    "frame_age_ms" to ageMs,
+                )
+            }
+
+            return mapOf("ok" to false, "reason" to "No screen frame received yet. Scroll or tap once and retry.")
+        }
+
         @Synchronized
         private fun tearDown(detail: String) {
+            clearCachedFrame()
             runCatching { virtualDisplay?.release() }
             virtualDisplay = null
             runCatching { imageReader?.close() }
@@ -315,7 +477,12 @@ class JarvisScreenCaptureService : Service() {
             paused = false
             captureWidth = 0
             captureHeight = 0
-            if (detail.isNotEmpty()) lastDetail = detail else lastDetail = "Off"
+            lastFrameHash = null
+            lastFrameHashHex = ""
+            lastFrameDiffScore = 0.0
+            lastFrameChanged = true
+            lastFrameBlankOrSecure = false
+            lastDetail = if (detail.isNotEmpty()) detail else "Off"
             emitState()
         }
 

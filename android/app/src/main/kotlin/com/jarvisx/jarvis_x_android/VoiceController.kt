@@ -60,6 +60,7 @@ class VoiceController(private val context: Context) {
     private val activeUtterances = mutableSetOf<String>()
     private var listenCallback: ((Map<String, Any?>) -> Unit)? = null
     private var latestPartial: String = ""
+    private var busyRetried: Boolean = false
 
     private val sttFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
@@ -317,6 +318,7 @@ class VoiceController(private val context: Context) {
             )
             listenCallback = onResult
             latestPartial = ""
+            busyRetried = false
 
             val delayMs = if (wasSpeaking) 180L else 0L
             val targetLocale = normalizeLocale(requestedLocale ?: localeTag)
@@ -378,6 +380,14 @@ class VoiceController(private val context: Context) {
                         finishListen(mapOf("ok" to true, "text" to recovered, "locale" to targetLocale, "partial_recovered" to true))
                         return
                     }
+                    // Samsung One UI 6 occasionally reports transient ERROR_RECOGNIZER_BUSY right after TTS/stop.
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !busyRetried) {
+                        busyRetried = true
+                        mainHandler.postDelayed({
+                            if (listenCallback != null) beginRecognizer(targetLocale)
+                        }, 350L)
+                        return
+                    }
                     setState(STATE_ERROR, message)
                     finishListen(
                         mapOf(
@@ -427,6 +437,9 @@ class VoiceController(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, targetLocale)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
             }
             setState(STATE_LISTENING, "Listening ($targetLocale)")
             sr.startListening(intent)

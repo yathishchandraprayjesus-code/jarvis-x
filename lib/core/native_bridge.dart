@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -27,6 +28,7 @@ abstract class JarvisBridge {
 
   Future<void> setAutomationPaused(bool paused);
   Future<Map<String, dynamic>> inspectScreen();
+  Future<Map<String, dynamic>> detectScreenDialogs();
   Future<Map<String, dynamic>> clickText(String text, {bool longClick = false});
   Future<Map<String, dynamic>> typeText(String target, String text);
   Future<Map<String, dynamic>> scroll(String direction);
@@ -34,7 +36,12 @@ abstract class JarvisBridge {
   Future<Map<String, dynamic>> navigateGlobal(String action);
 
   Future<Map<String, bool>> discoverInstalledApps();
+  Future<Map<String, dynamic>> detectMuse();
+  Future<Map<String, dynamic>> launchMuseWorkflow({String? prompt});
   Future<Map<String, dynamic>> openApp(String name);
+  Future<Map<String, dynamic>> searchWeb(String query);
+  Future<Map<String, dynamic>> playMedia(String query);
+  Future<Map<String, dynamic>> getLatestProduct();
   Future<Map<String, dynamic>> resolveContacts(String query);
   Future<Map<String, dynamic>> executeWhatsAppMessage({
     required String contactName,
@@ -54,8 +61,33 @@ abstract class JarvisBridge {
     required String brief,
     String? videoFilename,
   });
+  Future<Map<String, dynamic>> launchAdobeExpressWorkflow({
+    required String brief,
+    String? productImageName,
+  });
+  Future<Map<String, dynamic>> dialContact({
+    required String phoneNumber,
+    String? displayName,
+  });
+  Future<Map<String, dynamic>> controlMedia(String action);
+  Future<Map<String, dynamic>> auditFourthwallStorefront(String url);
+  Future<List<Map<String, dynamic>>> discoverAiApps();
+  Future<void> cancelPhoneAiSession();
+  Future<Map<String, dynamic>> sendPromptToPhoneAiApp({
+    required String appKey,
+    required String prompt,
+    int timeoutMs = 28000,
+    bool allowWebFallback = true,
+  });
   Future<Map<String, dynamic>> scanRecentExports(int sinceEpochMs);
   Future<Map<String, dynamic>> fetchProductFromUrl(String url);
+  Future<Map<String, dynamic>> getPcConfig();
+  Future<Map<String, dynamic>> savePcConfig({required String url, String? token});
+  Future<Map<String, dynamic>> pcCommand({
+    required String action,
+    Map<String, dynamic> args = const {},
+    String? urlOverride,
+  });
 
   Future<AiConfigStatus> getAiConfig();
   Future<AiConfigStatus> saveGeminiApiKey(String apiKey);
@@ -79,6 +111,48 @@ abstract class JarvisBridge {
   Future<String> upsertTask(AssistantTask task);
   Future<List<AssistantTask>> listTasks({int limit = 50});
   Future<List<Map<String, dynamic>>> listNotifications({int limit = 30});
+  Future<List<Map<String, dynamic>>> listAppCapabilities();
+  Future<String> upsertOvernightQueue({
+    required String id,
+    required String title,
+    required String objective,
+    required String status,
+    required String checkpointJson,
+  });
+  Future<List<Map<String, dynamic>>> listOvernightQueues({int limit = 30});
+  Future<String> upsertProjectContext({
+    required String id,
+    required String title,
+    required String summary,
+    required String designNotes,
+    required String lastDecision,
+    String status = 'ACTIVE',
+  });
+  Future<List<Map<String, dynamic>>> listProjectContexts();
+  Future<String> upsertWebsiteMonitor({
+    required String id,
+    required String label,
+    required String url,
+  });
+  Future<List<Map<String, dynamic>>> listWebsiteMonitors();
+  Future<void> upsertApproval({
+    required String id,
+    String? taskId,
+    required String title,
+    required String reason,
+    required String status,
+  });
+  Future<List<String>> listResolvedApprovalIds();
+  Future<String> upsertAutomation({
+    required String id,
+    required String name,
+    required String triggerType,
+    required String command,
+    bool isActive = true,
+  });
+  Future<List<Map<String, dynamic>>> listAutomations({int limit = 30});
+  Future<bool> deleteAutomation(String id);
+  Future<void> recordAutomationRun(String id);
   Future<void> insertAuditLog(String action, String actor, String detail);
   Future<Map<String, dynamic>> dbStats();
 }
@@ -204,6 +278,9 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   Future<Map<String, dynamic>> inspectScreen() => _invokeMap('inspectScreen');
 
   @override
+  Future<Map<String, dynamic>> detectScreenDialogs() => _invokeMap('detectScreenDialogs');
+
+  @override
   Future<Map<String, dynamic>> clickText(String text, {bool longClick = false}) =>
       _invokeMap('accessibilityClickText', {'text': text, 'longClick': longClick});
 
@@ -230,7 +307,25 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   }
 
   @override
+  Future<Map<String, dynamic>> detectMuse() => _invokeMap('detectMuse');
+
+  @override
+  Future<Map<String, dynamic>> launchMuseWorkflow({String? prompt}) =>
+      _invokeMap('launchMuseWorkflow', {'prompt': ?prompt});
+
+  @override
   Future<Map<String, dynamic>> openApp(String name) => _invokeMap('openApp', {'name': name});
+
+  @override
+  Future<Map<String, dynamic>> searchWeb(String query) =>
+      _invokeMap('searchWeb', {'query': query});
+
+  @override
+  Future<Map<String, dynamic>> playMedia(String query) =>
+      _invokeMap('playMedia', {'query': query});
+
+  @override
+  Future<Map<String, dynamic>> getLatestProduct() => _invokeMap('getLatestProduct');
 
   @override
   Future<Map<String, dynamic>> resolveContacts(String query) =>
@@ -285,12 +380,90 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   }
 
   @override
+  Future<Map<String, dynamic>> launchAdobeExpressWorkflow({
+    required String brief,
+    String? productImageName,
+  }) {
+    return _invokeMap('launchAdobeExpressWorkflow', {
+      'brief': brief,
+      'productImageName': ?productImageName,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> dialContact({
+    required String phoneNumber,
+    String? displayName,
+  }) {
+    return _invokeMap('dialContact', {
+      'phoneNumber': phoneNumber,
+      'displayName': ?displayName,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> controlMedia(String action) =>
+      _invokeMap('controlMedia', {'action': action});
+
+  @override
+  Future<Map<String, dynamic>> auditFourthwallStorefront(String url) =>
+      _invokeMap('auditFourthwallStorefront', {'url': url});
+
+  @override
+  Future<List<Map<String, dynamic>>> discoverAiApps() async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('discoverAiApps') ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<void> cancelPhoneAiSession() async {
+    await _channel.invokeMethod<void>('cancelPhoneAiSession');
+  }
+
+  @override
+  Future<Map<String, dynamic>> sendPromptToPhoneAiApp({
+    required String appKey,
+    required String prompt,
+    int timeoutMs = 28000,
+    bool allowWebFallback = true,
+  }) {
+    return _invokeMap('sendPromptToPhoneAiApp', {
+      'appKey': appKey,
+      'prompt': prompt,
+      'timeoutMs': timeoutMs,
+      'allowWebFallback': allowWebFallback,
+    });
+  }
+
+  @override
   Future<Map<String, dynamic>> scanRecentExports(int sinceEpochMs) =>
       _invokeMap('scanRecentExports', {'sinceEpochMs': sinceEpochMs});
 
   @override
   Future<Map<String, dynamic>> fetchProductFromUrl(String url) =>
       _invokeMap('fetchProductFromUrl', {'url': url});
+
+  @override
+  Future<Map<String, dynamic>> getPcConfig() => _invokeMap('getPcConfig');
+
+  @override
+  Future<Map<String, dynamic>> savePcConfig({required String url, String? token}) =>
+      _invokeMap('savePcConfig', {
+        'url': url,
+        'token': ?token,
+      });
+
+  @override
+  Future<Map<String, dynamic>> pcCommand({
+    required String action,
+    Map<String, dynamic> args = const {},
+    String? urlOverride,
+  }) =>
+      _invokeMap('pcCommand', {
+        'action': action,
+        'argsJson': jsonEncode(args),
+        'url': ?urlOverride,
+      });
 
   @override
   Future<AiConfigStatus> getAiConfig() async {
@@ -413,6 +586,143 @@ class MethodChannelJarvisBridge implements JarvisBridge {
     final raw =
         await _channel.invokeMethod<List<dynamic>>('listNotifications', {'limit': limit}) ?? [];
     return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listAppCapabilities() async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('listAppCapabilities') ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<String> upsertOvernightQueue({
+    required String id,
+    required String title,
+    required String objective,
+    required String status,
+    required String checkpointJson,
+  }) async {
+    return await _channel.invokeMethod<String>('upsertOvernightQueue', {
+          'id': id,
+          'title': title,
+          'objective': objective,
+          'status': status,
+          'checkpointJson': checkpointJson,
+        }) ??
+        id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listOvernightQueues({int limit = 30}) async {
+    final raw = await _channel.invokeMethod<List<dynamic>>(
+          'listOvernightQueues',
+          {'limit': limit},
+        ) ??
+        [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<String> upsertProjectContext({
+    required String id,
+    required String title,
+    required String summary,
+    required String designNotes,
+    required String lastDecision,
+    String status = 'ACTIVE',
+  }) async {
+    return await _channel.invokeMethod<String>('upsertProjectContext', {
+          'id': id,
+          'title': title,
+          'summary': summary,
+          'designNotes': designNotes,
+          'lastDecision': lastDecision,
+          'status': status,
+        }) ??
+        id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listProjectContexts() async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('listProjectContexts') ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<String> upsertWebsiteMonitor({
+    required String id,
+    required String label,
+    required String url,
+  }) async {
+    return await _channel.invokeMethod<String>('upsertWebsiteMonitor', {
+          'id': id,
+          'label': label,
+          'url': url,
+        }) ??
+        id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listWebsiteMonitors() async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('listWebsiteMonitors') ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<void> upsertApproval({
+    required String id,
+    String? taskId,
+    required String title,
+    required String reason,
+    required String status,
+  }) async {
+    await _channel.invokeMethod<void>('upsertApproval', {
+      'id': id,
+      'taskId': taskId,
+      'title': title,
+      'reason': reason,
+      'status': status,
+    });
+  }
+
+  @override
+  Future<List<String>> listResolvedApprovalIds() async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('listResolvedApprovalIds') ?? [];
+    return raw.map((e) => e.toString()).toList();
+  }
+
+  @override
+  Future<String> upsertAutomation({
+    required String id,
+    required String name,
+    required String triggerType,
+    required String command,
+    bool isActive = true,
+  }) async {
+    return await _channel.invokeMethod<String>('upsertAutomation', {
+          'id': id,
+          'name': name,
+          'triggerType': triggerType,
+          'command': command,
+          'isActive': isActive,
+        }) ??
+        id;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listAutomations({int limit = 30}) async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('listAutomations', {'limit': limit}) ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<bool> deleteAutomation(String id) async {
+    return await _channel.invokeMethod<bool>('deleteAutomation', {'id': id}) ?? false;
+  }
+
+  @override
+  Future<void> recordAutomationRun(String id) async {
+    await _channel.invokeMethod<void>('recordAutomationRun', {'id': id});
   }
 
   @override

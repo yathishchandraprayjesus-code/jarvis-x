@@ -1,0 +1,564 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
+import 'native_bridge.dart';
+
+enum DelegationStage {
+  planning,
+  delegating,
+  working,
+  reviewing,
+  completed,
+  failed,
+}
+
+extension DelegationStageLabel on DelegationStage {
+  String get label => switch (this) {
+        DelegationStage.planning => 'Planning',
+        DelegationStage.delegating => 'Delegating',
+        DelegationStage.working => 'Working',
+        DelegationStage.reviewing => 'Reviewing',
+        DelegationStage.completed => 'Completed',
+        DelegationStage.failed => 'Failed',
+      };
+
+  static DelegationStage fromWire(String? raw) {
+    final lower = (raw ?? '').toLowerCase();
+    for (final s in DelegationStage.values) {
+      if (s.name == lower) return s;
+    }
+    return DelegationStage.planning;
+  }
+}
+
+class DelegationStep {
+  const DelegationStep({
+    required this.id,
+    required this.title,
+    required this.targetTool,
+    this.dependsOn = const [],
+    this.status = 'PENDING',
+    this.outputSummary = '',
+    this.capturedOutput = '',
+    this.verified = false,
+    this.startedAtMs,
+  });
+
+  final String id;
+  final String title;
+  final String targetTool;
+  final List<String> dependsOn;
+  final String status; // PENDING | RUNNING | VERIFIED | WAITING_USER | FAILED | CANCELLED
+  final String outputSummary;
+  final String capturedOutput;
+  final bool verified;
+  final int? startedAtMs;
+
+  DelegationStep copyWith({
+    String? status,
+    String? outputSummary,
+    String? capturedOutput,
+    bool? verified,
+    int? startedAtMs,
+  }) {
+    return DelegationStep(
+      id: id,
+      title: title,
+      targetTool: targetTool,
+      dependsOn: dependsOn,
+      status: status ?? this.status,
+      outputSummary: outputSummary ?? this.outputSummary,
+      capturedOutput: capturedOutput ?? this.capturedOutput,
+      verified: verified ?? this.verified,
+      startedAtMs: startedAtMs ?? this.startedAtMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'target_tool': targetTool,
+        'depends_on': dependsOn,
+        'status': status,
+        'output_summary': outputSummary,
+        if (capturedOutput.isNotEmpty) 'captured_output': capturedOutput,
+        'verified': verified,
+        if (startedAtMs != null) 'started_at_ms': startedAtMs,
+      };
+
+  factory DelegationStep.fromJson(Map<String, dynamic> json) => DelegationStep(
+        id: json['id']?.toString() ?? '',
+        title: json['title']?.toString() ?? '',
+        targetTool: json['target_tool']?.toString() ?? '',
+        dependsOn: (json['depends_on'] as List?)?.map((e) => e.toString()).toList() ?? const [],
+        status: json['status']?.toString() ?? 'PENDING',
+        outputSummary: json['output_summary']?.toString() ?? '',
+        capturedOutput: json['captured_output']?.toString() ?? '',
+        verified: json['verified'] == true,
+        startedAtMs: (json['started_at_ms'] as num?)?.toInt(),
+      );
+}
+
+class DelegatedWorkflow {
+  const DelegatedWorkflow({
+    required this.id,
+    required this.title,
+    required this.objective,
+    required this.stage,
+    required this.steps,
+    this.reviewSummary = '',
+    this.errorDetail = '',
+    this.contentPack = '',
+    this.storefrontUrl = '',
+    this.includeVideo = false,
+  });
+
+  final String id;
+  final String title;
+  final String objective;
+  final DelegationStage stage;
+  final List<DelegationStep> steps;
+  final String reviewSummary;
+  final String errorDetail;
+  final String contentPack;
+  final String storefrontUrl;
+  final bool includeVideo;
+
+  DelegatedWorkflow copyWith({
+    DelegationStage? stage,
+    List<DelegationStep>? steps,
+    String? reviewSummary,
+    String? errorDetail,
+    String? contentPack,
+  }) {
+    return DelegatedWorkflow(
+      id: id,
+      title: title,
+      objective: objective,
+      stage: stage ?? this.stage,
+      steps: steps ?? this.steps,
+      reviewSummary: reviewSummary ?? this.reviewSummary,
+      errorDetail: errorDetail ?? this.errorDetail,
+      contentPack: contentPack ?? this.contentPack,
+      storefrontUrl: storefrontUrl,
+      includeVideo: includeVideo,
+    );
+  }
+
+  String toCheckpointJson() => jsonEncode({
+        'stage': stage.name,
+        'steps': steps.map((s) => s.toJson()).toList(),
+        'review_summary': reviewSummary,
+        'error_detail': errorDetail,
+        if (contentPack.isNotEmpty) 'content_pack': contentPack,
+        if (storefrontUrl.isNotEmpty) 'storefront_url': storefrontUrl,
+        'include_video': includeVideo,
+      });
+
+  factory DelegatedWorkflow.fromDbMap(Map<String, dynamic> map) {
+    Map<String, dynamic> cp = {};
+    try {
+      final decoded = jsonDecode(map['checkpoint_json']?.toString() ?? '{}');
+      if (decoded is Map<String, dynamic>) cp = decoded;
+    } catch (_) {}
+    final rawSteps = (cp['steps'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+    return DelegatedWorkflow(
+      id: map['id']?.toString() ?? '',
+      title: map['title']?.toString() ?? 'Workflow',
+      objective: map['objective']?.toString() ?? '',
+      stage: DelegationStageLabel.fromWire(cp['stage']?.toString() ?? map['status']?.toString()),
+      steps: rawSteps.map(DelegationStep.fromJson).toList(),
+      reviewSummary: cp['review_summary']?.toString() ?? '',
+      errorDetail: cp['error_detail']?.toString() ?? '',
+      contentPack: cp['content_pack']?.toString() ?? '',
+      storefrontUrl: cp['storefront_url']?.toString() ?? '',
+      includeVideo: cp['include_video'] == true,
+    );
+  }
+}
+
+/// Persistent autonomous multi-step delegation engine backed by overnight_queues.
+///
+/// Key guarantees:
+/// - Concurrent independent jobs (storefront audit + AI app discovery).
+/// - Avoids ripping screen focus across multiple apps during one workflow run:
+///   only attempts phone-native AI capture when the native app is installed
+///   (`allowWebFallback: false`), and launches at most ONE interactive creative
+///   app per pass while keeping secondary apps cleanly staged in the workflow.
+/// - Actually reads and stores `captured_response` from phone-native AI apps.
+/// - Builds a real US/UK organic social content pack from verified storefront data.
+/// - Links MediaStore export verification to close WAITING_USER creative steps.
+/// - Supports cancel and retry on persisted workflows.
+class DelegationEngine extends ChangeNotifier {
+  DelegationEngine(this._bridge);
+
+  final JarvisBridge _bridge;
+  final List<DelegatedWorkflow> _workflows = [];
+  final Set<String> _cancelledIds = {};
+  bool _disposed = false;
+
+  List<DelegatedWorkflow> get workflows => List.unmodifiable(_workflows);
+
+  Future<void> loadPersisted() async {
+    final rows = await _bridge.listOvernightQueues(limit: 20);
+    _workflows
+      ..clear()
+      ..addAll(rows.map(DelegatedWorkflow.fromDbMap));
+    _safeNotify();
+  }
+
+  Future<void> cancelWorkflow(String id) async {
+    _cancelledIds.add(id);
+    await _bridge.cancelPhoneAiSession();
+    final idx = _workflows.indexWhere((w) => w.id == id);
+    if (idx < 0) return;
+    final wf = _workflows[idx];
+    final updatedSteps = wf.steps
+        .map((s) => s.verified ? s : s.copyWith(status: 'CANCELLED', outputSummary: 'Cancelled by user'))
+        .toList();
+    await _save(wf.copyWith(
+      stage: DelegationStage.failed,
+      steps: updatedSteps,
+      reviewSummary: 'Cancelled by user.',
+      errorDetail: 'Workflow cancelled.',
+    ));
+  }
+
+  Future<DelegatedWorkflow?> retryWorkflow(String id) async {
+    final existing = _workflows.where((w) => w.id == id).firstOrNull;
+    if (existing == null) return null;
+    _cancelledIds.remove(id);
+    return runGraceOfLordMarketingWorkflow(
+      storefrontUrl: existing.storefrontUrl,
+      objective: existing.objective,
+      includeVideo: existing.includeVideo,
+      existingId: existing.id,
+    );
+  }
+
+  /// Marks matching WAITING_USER creative steps VERIFIED once MediaStore confirms a real export.
+  Future<int> completeExportSteps(int sinceEpochMs, String verifiedNote) async {
+    var updatedCount = 0;
+    for (final wf in List<DelegatedWorkflow>.from(_workflows)) {
+      if (wf.stage == DelegationStage.completed) continue;
+      var touched = false;
+      final newSteps = wf.steps.map((s) {
+        final isCreative = s.targetTool.contains('canva') ||
+            s.targetTool.contains('adobe') ||
+            s.targetTool.contains('google_flow') ||
+            s.targetTool.contains('capcut');
+        if (isCreative &&
+            s.status == 'WAITING_USER' &&
+            (s.startedAtMs == null || s.startedAtMs! <= sinceEpochMs + 1000)) {
+          touched = true;
+          updatedCount++;
+          return s.copyWith(
+            status: 'VERIFIED',
+            verified: true,
+            outputSummary: verifiedNote,
+          );
+        }
+        return s;
+      }).toList();
+      if (touched) {
+        await _save(_finalizeReview(wf.copyWith(steps: newSteps)));
+      }
+    }
+    return updatedCount;
+  }
+
+  static String buildOrganicContentPack({
+    required List<Map> sampledProducts,
+    required String objective,
+    String aiResearchInsight = '',
+  }) {
+    final hasReal = sampledProducts.isNotEmpty;
+    final firstTitle = hasReal ? (sampledProducts.first['title']?.toString() ?? 'Featured Piece') : 'GRACE OF LORD Collection';
+    final firstPrice = hasReal
+        ? '${sampledProducts.first['price'] ?? ''} ${sampledProducts.first['currency'] ?? ''}'.trim()
+        : 'See live store price';
+    final insightBlock = aiResearchInsight.trim().isNotEmpty
+        ? '\nCaptured AI research:\n${aiResearchInsight.trim().substring(0, aiResearchInsight.trim().length.clamp(0, 600))}\n'
+        : '\n(No external AI research response captured yet — run Muse/ChatGPT with Accessibility bound to enrich.)\n';
+    return '''
+GRACE OF LORD — Organic US/UK Content Pack
+Objective: $objective
+Featured real product: $firstTitle ($firstPrice)
+Data note: Built strictly from verified storefront metadata. No fake reviews, traffic, or sales figures.
+$insightBlock
+Instagram Reel / TikTok Hook:
+"Simple daily wear with meaning — meet $firstTitle by GRACE OF LORD."
+
+Caption Draft:
+"$firstTitle ($firstPrice) — clean design made for everyday US & UK wardrobes. Browse the full collection at the link in bio. #GraceOfLord #FaithStyle #MinimalApparel #UKFashion #USStyle"
+
+YouTube Shorts / Pinterest Idea:
+- 0-2s: Real product close-up photo ($firstTitle)
+- 2-6s: Fabric/detail zoom + clean caption overlay
+- 6-10s: Honest price & storefront link CTA
+'''.trim();
+  }
+
+  Future<DelegatedWorkflow> runGraceOfLordMarketingWorkflow({
+    required String storefrontUrl,
+    required String objective,
+    bool includeVideo = false,
+    String? preferredCreativeTool, // 'canva' | 'adobe_express'
+    String? existingId,
+  }) async {
+    final wfId = existingId ?? 'wf_gol_${DateTime.now().millisecondsSinceEpoch}';
+    _cancelledIds.remove(wfId);
+    final creativeTool = preferredCreativeTool == 'adobe_express' ? 'adobe_express' : 'canva';
+    final steps = <DelegationStep>[
+      const DelegationStep(
+        id: 'audit',
+        title: 'Inspect actual Fourthwall storefront',
+        targetTool: 'audit_fourthwall_storefront',
+      ),
+      const DelegationStep(
+        id: 'discover',
+        title: 'Discover installed AI & creative apps',
+        targetTool: 'discover_ai_apps',
+      ),
+      const DelegationStep(
+        id: 'research',
+        title: 'Capture organic US/UK ideas from Muse / AI app',
+        targetTool: 'phone_native_ai',
+        dependsOn: ['audit', 'discover'],
+      ),
+      const DelegationStep(
+        id: 'content_pack',
+        title: 'Build factual US/UK social content pack',
+        targetTool: 'generate_social_content_pack',
+        dependsOn: ['audit', 'research'],
+      ),
+      DelegationStep(
+        id: 'design',
+        title: creativeTool == 'adobe_express'
+            ? 'Stage real product photo in Adobe Express'
+            : 'Stage real product photo in Canva',
+        targetTool: creativeTool == 'adobe_express' ? 'open_adobe_express_workflow' : 'open_canva_workflow',
+        dependsOn: const ['audit', 'content_pack'],
+      ),
+      if (includeVideo)
+        const DelegationStep(
+          id: 'video',
+          title: 'Queue Google Flow video brief (export separately)',
+          targetTool: 'open_google_flow_workflow',
+          dependsOn: ['audit', 'content_pack'],
+        ),
+    ];
+
+    var wf = DelegatedWorkflow(
+      id: wfId,
+      title: 'GRACE OF LORD Marketing',
+      objective: objective,
+      stage: DelegationStage.planning,
+      steps: steps,
+      storefrontUrl: storefrontUrl,
+      includeVideo: includeVideo,
+    );
+    await _save(wf);
+    if (_cancelledIds.contains(wfId)) return wf;
+
+    // Phase: Delegating — run independent storefront audit + AI app discovery concurrently.
+    wf = wf.copyWith(stage: DelegationStage.delegating);
+    await _save(wf);
+
+    final auditFuture = storefrontUrl.trim().isEmpty
+        ? Future.value(<String, dynamic>{
+            'ok': false,
+            'reason': 'No storefront URL saved yet. Add your HTTPS Fourthwall URL in Business Workspace.',
+          })
+        : _retryOnce(() => _bridge.auditFourthwallStorefront(storefrontUrl));
+    final appsFuture = _bridge.discoverAiApps();
+
+    final results = await Future.wait([auditFuture, appsFuture]);
+    if (_cancelledIds.contains(wfId)) return wf;
+
+    final auditRes = results[0] as Map<String, dynamic>;
+    final aiApps = results[1] as List<Map<String, dynamic>>;
+
+    final auditOk = auditRes['ok'] == true;
+    wf = _updateStep(
+      wf,
+      'audit',
+      status: auditOk ? 'VERIFIED' : 'FAILED',
+      outputSummary: auditRes['reason']?.toString() ?? 'Storefront check failed.',
+      verified: auditOk,
+    );
+    final installedAiCount = aiApps.where((a) => a['installed'] == true).length;
+    wf = _updateStep(
+      wf,
+      'discover',
+      status: 'VERIFIED',
+      outputSummary: 'Found $installedAiCount installed AI/creative app(s).',
+      verified: true,
+    );
+    wf = wf.copyWith(stage: DelegationStage.working);
+    await _save(wf);
+
+    final sampled = (auditRes['sampled_products'] as List?)?.whereType<Map>().toList() ?? [];
+    final productSummary = sampled.isNotEmpty
+        ? sampled
+            .map((p) => '${p['title']} (${p['price'] ?? ''} ${p['currency'] ?? ''})'.trim())
+            .join(', ')
+        : 'no product metadata extracted yet';
+    final imgName = sampled.isNotEmpty ? sampled.first['local_image_filename']?.toString() : null;
+
+    // Research step: use native Muse (without hijacking Chrome during batch flow).
+    final researchPrompt =
+        'Research organic US and UK customer interests and 3 authentic short-form content concepts for GRACE OF LORD. Real product(s): $productSummary. No fake reviews or spam.';
+    final museRes = await _bridge.sendPromptToPhoneAiApp(
+      appKey: 'muse',
+      prompt: researchPrompt,
+      timeoutMs: 20_000,
+      allowWebFallback: false,
+    );
+    if (_cancelledIds.contains(wfId)) return wf;
+
+    final captured = museRes['captured_response']?.toString().trim() ?? '';
+    final museCaptured = museRes['ok'] == true &&
+        museRes['status'] == 'RESPONSE_CAPTURED' &&
+        captured.isNotEmpty;
+    wf = _updateStep(
+      wf,
+      'research',
+      status: museCaptured ? 'VERIFIED' : 'WAITING_USER',
+      outputSummary: museRes['reason']?.toString() ?? 'Muse interaction incomplete.',
+      capturedOutput: captured,
+      verified: museCaptured,
+    );
+    await _save(wf);
+
+    // Content pack step — built strictly from real product metadata + real captured AI insight.
+    final pack = buildOrganicContentPack(
+      sampledProducts: sampled,
+      objective: objective,
+      aiResearchInsight: captured,
+    );
+    wf = _updateStep(
+      wf,
+      'content_pack',
+      status: auditOk ? 'VERIFIED' : 'WAITING_USER',
+      outputSummary: auditOk
+          ? 'Generated factual US/UK caption, hook & storyboard draft.'
+          : 'Draft template prepared — add live storefront URL for real product details.',
+      capturedOutput: pack,
+      verified: auditOk,
+    );
+    wf = wf.copyWith(contentPack: pack);
+    await _save(wf);
+
+    // Single focused creative app launch so secondary apps don't rip screen focus away.
+    final designBrief = 'GRACE OF LORD organic product post. Products: $productSummary. Objective: $objective';
+    final designRes = creativeTool == 'adobe_express'
+        ? await _bridge.launchAdobeExpressWorkflow(brief: designBrief, productImageName: imgName)
+        : await _bridge.launchCanvaWorkflow(brief: designBrief, productImageName: imgName);
+    final designStarted = (designRes['started_at_ms'] as num?)?.toInt();
+    wf = _updateStep(
+      wf,
+      'design',
+      status: designRes['ok'] == true ? 'WAITING_USER' : 'FAILED',
+      outputSummary: designRes['reason']?.toString() ?? 'Creative app launch failed.',
+      verified: false,
+      startedAtMs: designStarted,
+    );
+    await _save(wf);
+
+    if (includeVideo) {
+      // Stage video prompt honestly WITHOUT immediately stealing focus away from Canva/Adobe Express.
+      wf = _updateStep(
+        wf,
+        'video',
+        status: 'WAITING_USER',
+        outputSummary:
+            'Staged after design export so apps do not fight for screen focus. Prompt: "Showcase $productSummary for GRACE OF LORD." Say "open Google Flow" when ready.',
+        verified: false,
+      );
+      await _save(wf);
+    }
+
+    wf = wf.copyWith(stage: DelegationStage.reviewing);
+    await _save(wf);
+
+    final finalized = _finalizeReview(wf);
+    await _save(finalized);
+    return finalized;
+  }
+
+  DelegatedWorkflow _finalizeReview(DelegatedWorkflow wf) {
+    final verifiedCount = wf.steps.where((s) => s.verified).length;
+    final waitingCount = wf.steps.where((s) => s.status == 'WAITING_USER').length;
+    final failedCount = wf.steps.where((s) => s.status == 'FAILED' || s.status == 'CANCELLED').length;
+    final finalStage = failedCount == wf.steps.length
+        ? DelegationStage.failed
+        : (waitingCount > 0 || failedCount > 0 ? DelegationStage.working : DelegationStage.completed);
+
+    final reviewSummary =
+        '$verifiedCount verified, $waitingCount awaiting your export/sign-in, $failedCount failed.';
+    return wf.copyWith(
+      stage: finalStage,
+      reviewSummary: reviewSummary,
+      errorDetail: failedCount > 0 ? 'Some steps need attention — see step details.' : '',
+    );
+  }
+
+  Future<Map<String, dynamic>> _retryOnce(Future<Map<String, dynamic>> Function() fn) async {
+    final first = await fn();
+    if (first['ok'] == true) return first;
+    return fn();
+  }
+
+  DelegatedWorkflow _updateStep(
+    DelegatedWorkflow wf,
+    String stepId, {
+    required String status,
+    required String outputSummary,
+    String? capturedOutput,
+    required bool verified,
+    int? startedAtMs,
+  }) {
+    final updated = wf.steps
+        .map((s) => s.id == stepId
+            ? s.copyWith(
+                status: status,
+                outputSummary: outputSummary,
+                capturedOutput: capturedOutput,
+                verified: verified,
+                startedAtMs: startedAtMs,
+              )
+            : s)
+        .toList();
+    return wf.copyWith(steps: updated);
+  }
+
+  Future<void> _save(DelegatedWorkflow wf) async {
+    final idx = _workflows.indexWhere((w) => w.id == wf.id);
+    if (idx >= 0) {
+      _workflows[idx] = wf;
+    } else {
+      _workflows.insert(0, wf);
+    }
+    _safeNotify();
+    await _bridge.upsertOvernightQueue(
+      id: wf.id,
+      title: wf.title,
+      objective: wf.objective,
+      status: wf.stage.name.toUpperCase(),
+      checkpointJson: wf.toCheckpointJson(),
+    );
+  }
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}

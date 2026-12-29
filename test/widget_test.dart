@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'fake_bridge.dart';
 
 void main() {
-  testWidgets('Single conversational home screen renders Muse-inspired controls cleanly', (tester) async {
+  testWidgets('Home screen and Permissions & Authorization dashboard render cleanly', (tester) async {
     final bridge = FakeJarvisBridge();
     addTearDown(bridge.dispose);
 
@@ -15,33 +15,93 @@ void main() {
     expect(find.text('JARVIS X'), findsOneWidget);
     expect(find.text('Vision'), findsOneWidget);
     expect(find.text('Tasks'), findsOneWidget);
+    expect(find.text('Open Muse'), findsOneWidget);
     expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.tune_rounded), findsOneWidget);
 
-    // Open compact Settings & Permissions sheet and confirm Android 14 states render without exposing API keys.
     await tester.tap(find.byIcon(Icons.tune_rounded));
     await tester.pumpAndSettle();
 
     expect(find.text('Settings & Permissions'), findsOneWidget);
-    expect(find.text('Not configured — offline direct tools only'), findsOneWidget);
+    expect(find.text('1 Granted'), findsOneWidget);
+    expect(find.text('0 Missing'), findsOneWidget);
+    expect(find.text('2 Restricted'), findsOneWidget);
+    expect(find.text('Partial'), findsOneWidget);
+    expect(find.text('Re-toggle'), findsOneWidget);
 
     await tester.scrollUntilVisible(
-      find.text('Partial'),
+      find.text('Authorization Policy'),
       200,
       scrollable: find.descendant(
         of: find.byType(BottomSheet),
         matching: find.byType(Scrollable),
       ).first,
     );
-    expect(find.text('Partial'), findsOneWidget);
+    expect(find.text('Auto-run routine commands'), findsOneWidget);
+    expect(find.text('Connected AI & Creative Apps'), findsOneWidget);
+    expect(find.text('Muse • Ready'), findsOneWidget);
+
     await tester.scrollUntilVisible(
-      find.text('Re-toggle'),
+      find.text('Windows PC Companion'),
       200,
       scrollable: find.descendant(
         of: find.byType(BottomSheet),
         matching: find.byType(Scrollable),
       ).first,
     );
-    expect(find.text('Re-toggle'), findsOneWidget);
+    expect(find.text('Save PC'), findsOneWidget);
+    expect(find.text('Test PC'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Evolution & Self-Diagnosis'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(find.text('Diagnose'), findsOneWidget);
+    expect(find.text('Checkpoint'), findsOneWidget);
+
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
+
+    // Open GRACE OF LORD Business workspace sheet.
+    await tester.tap(find.byIcon(Icons.storefront_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('GRACE OF LORD'), findsOneWidget);
+    expect(find.text('Save & Audit'), findsOneWidget);
+    expect(find.text('Run Marketing'), findsOneWidget);
+  });
+
+  testWidgets('TasksSheet renders persisted delegated workflows and recoverable Retry action', (tester) async {
+    final bridge = FakeJarvisBridge();
+    addTearDown(bridge.dispose);
+    bridge.storedOvernightQueues.add({
+      'id': 'wf_1',
+      'title': 'GRACE OF LORD Marketing',
+      'objective': 'Organic US/UK campaign',
+      'status': 'WORKING',
+      'checkpoint_json':
+          '{"stage":"working","review_summary":"2 verified, 1 awaiting","steps":[{"id":"audit","title":"Inspect storefront","target_tool":"audit","status":"VERIFIED","output_summary":"HTTP 200","verified":true}]}',
+    });
+    bridge.storedAutomations.add({
+      'id': 'auto_1',
+      'name': 'Daily storefront check',
+      'trigger_type': 'on_resume',
+      'command': 'audit storefront',
+      'is_active': true,
+    });
+
+    await tester.pumpWidget(JarvisXApp(bridgeOverride: bridge));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.layers_outlined));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Workflows'), findsOneWidget);
+    expect(find.text('GRACE OF LORD Marketing'), findsOneWidget);
+    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Automations'), findsOneWidget);
   });
 }

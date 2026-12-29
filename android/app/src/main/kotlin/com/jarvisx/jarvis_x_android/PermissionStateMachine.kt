@@ -15,14 +15,14 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Accurate Android 14 (One UI 6) permission state detector.
+ * Accurate Android 14 (One UI 6) permission & authorization state tracker.
  *
- * Key fixes over legacy build 29:
- * - Distinguishes PARTIAL_GRANTED media access (READ_MEDIA_VISUAL_USER_SELECTED)
- *   from DENIED so users aren't repeatedly re-prompted.
- * - Distinguishes Accessibility ENABLED_NOT_BOUND from DISABLED.
- * - Tracks asked-once state in SharedPreferences so denied permissions route
- *   cleanly to App Settings instead of nagging loops.
+ * Key guarantees:
+ * - Tracks the last observed state per permission so unchanged missing or
+ *   denied permissions are NOT repeatedly re-prompted.
+ * - Distinguishes PARTIAL_GRANTED media access, ENABLED_NOT_BOUND Accessibility,
+ *   PERMANENTLY_DENIED, RESTRICTED/OPTIMIZED, and SESSION_CONSENT_REQUIRED.
+ * - Categorizes every item into bucket: "granted" | "missing" | "restricted".
  */
 class PermissionStateMachine(private val context: Context) {
 
@@ -35,10 +35,30 @@ class PermissionStateMachine(private val context: Context) {
 
     fun isDismissedForSession(permissionKey: String): Boolean = permissionKey in sessionDismissed
 
-    fun markRequested(androidPermissions: Array<String>) {
+    fun markRequested(key: String, androidPermissions: Array<String>, stateAtRequest: String) {
         val editor = prefs.edit()
         androidPermissions.forEach { editor.putBoolean("asked_$it", true) }
+        editor.putString("last_prompted_state_$key", stateAtRequest)
+        editor.putLong("last_prompted_at_$key", System.currentTimeMillis())
         editor.apply()
+    }
+
+    /** Returns false when permission is already granted, permanently denied, dismissed, or unchanged since last prompt. */
+    fun shouldAutoPrompt(activity: Activity?, key: String, currentState: String): Boolean {
+        if (currentState == STATE_GRANTED ||
+            currentState == STATE_PARTIAL_GRANTED ||
+            currentState == STATE_ENABLED_BOUND ||
+            currentState == STATE_ACTIVE
+        ) {
+            return false
+        }
+        if (currentState == STATE_PERMANENTLY_DENIED) return false
+        if (isDismissedForSession(key)) return false
+        val lastState = prefs.getString("last_prompted_state_$key", null)
+        if (lastState != null && lastState == currentState) {
+            return false
+        }
+        return true
     }
 
     private fun wasAskedBefore(permission: String): Boolean =
@@ -124,86 +144,112 @@ class PermissionStateMachine(private val context: Context) {
         return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
     }
 
+    private fun bucketFor(state: String): String = when (state) {
+        STATE_GRANTED, STATE_ENABLED_BOUND, STATE_ACTIVE -> BUCKET_GRANTED
+        STATE_PARTIAL_GRANTED, STATE_ENABLED_NOT_BOUND, STATE_PERMANENTLY_DENIED, STATE_OPTIMIZED -> BUCKET_RESTRICTED
+        else -> BUCKET_MISSING
+    }
+
     fun snapshot(activity: Activity?): List<Map<String, Any?>> {
         val notifState = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runtimeState(activity, Manifest.permission.POST_NOTIFICATIONS)
         } else {
             STATE_GRANTED
         }
-        val a11y = accessibilityState()
-        val media = mediaAccessState(activity)
+        val micState = runtimeState(activity, Manifest.permission.RECORD_AUDIO)
+        val a11yState = accessibilityState()
+        val mediaState = mediaAccessState(activity)
+        val contactsState = runtimeState(activity, Manifest.permission.READ_CONTACTS)
+        val notifListenerState = notificationListenerState()
+        val batteryState = if (batteryUnrestricted()) STATE_GRANTED else STATE_OPTIMIZED
         val screenState = if (JarvisScreenCaptureService.isActive()) {
             STATE_ACTIVE
         } else {
             STATE_SESSION_CONSENT_REQUIRED
         }
+
+        fun entry(key: String, title: String, desc: String, state: String, settingsHint: String) = mapOf(
+            "key" to key,
+            "title" to title,
+            "description" to desc,
+            "state" to state,
+            "bucket" to bucketFor(state),
+            "dismissed" to isDismissedForSession(key),
+            "settings_hint" to settingsHint,
+            "can_auto_prompt" to shouldAutoPrompt(activity, key, state),
+        )
+
         return listOf(
-            mapOf(
-                "key" to "microphone",
-                "title" to "Microphone",
-                "description" to "Needed only when you tap to speak.",
-                "state" to runtimeState(activity, Manifest.permission.RECORD_AUDIO),
-                "dismissed" to isDismissedForSession("microphone"),
+            entry(
+                "microphone",
+                "Microphone",
+                "Used only when you tap to speak.",
+                micState,
+                "App Info -> Permissions -> Microphone",
             ),
-            mapOf(
-                "key" to "accessibility",
-                "title" to "Device Control",
-                "description" to when (a11y) {
+            entry(
+                "accessibility",
+                "Device Control",
+                when (a11yState) {
                     STATE_ENABLED_NOT_BOUND ->
-                        "Turned on in Settings, waiting for Android to reconnect. Toggle off and back on once."
+                        "Enabled in Settings, waiting for Android to reconnect. Toggle JARVIS X off and back on once."
                     STATE_ENABLED_BOUND ->
                         "Active for reading labels, tapping, typing, and scrolling."
                     else ->
-                        "On One UI 6 sideloaded apps: open App Info -> menu (⋮) -> Allow restricted settings, then enable JARVIS X in Accessibility."
+                        "On One UI 6 sideloaded apps: App Info -> ⋮ -> Allow restricted settings, then enable in Accessibility."
                 },
-                "state" to a11y,
-                "dismissed" to isDismissedForSession("accessibility"),
+                a11yState,
+                "Settings -> Accessibility -> Installed apps -> JARVIS X",
             ),
-            mapOf(
-                "key" to "screen_vision",
-                "title" to "Screen Vision",
-                "description" to "Android requires one tap to approve each sharing session. Stops automatically when the screen locks.",
-                "state" to screenState,
-                "dismissed" to false,
+            entry(
+                "screen_vision",
+                "Screen Vision",
+                "Android requires one approval tap per sharing session; stops automatically on screen lock.",
+                screenState,
+                "Tap Vision in the header to start a session",
             ),
-            mapOf(
-                "key" to "media",
-                "title" to "Photos & Videos",
-                "description" to if (media == STATE_PARTIAL_GRANTED) {
-                    "Partial access granted. Full access lets JARVIS detect new Canva/Flow/CapCut exports automatically."
+            entry(
+                "media",
+                "Photos & Videos",
+                if (mediaState == STATE_PARTIAL_GRANTED) {
+                    "Partial access enabled. Full access detects new Canva, Flow, and CapCut exports automatically."
                 } else {
-                    "Used to stage real product photos and verify newly exported media."
+                    "Stages real product photos and verifies newly exported files."
                 },
-                "state" to media,
-                "dismissed" to isDismissedForSession("media"),
+                mediaState,
+                "App Info -> Permissions -> Photos and videos",
             ),
-            mapOf(
-                "key" to "contacts",
-                "title" to "Contacts",
-                "description" to "Resolves English and Telugu contact names for WhatsApp workflows.",
-                "state" to runtimeState(activity, Manifest.permission.READ_CONTACTS),
-                "dismissed" to isDismissedForSession("contacts"),
+            entry(
+                "contacts",
+                "Contacts",
+                "Looks up English and Telugu contact names for WhatsApp workflows.",
+                contactsState,
+                "App Info -> Permissions -> Contacts",
             ),
-            mapOf(
-                "key" to "notifications",
-                "title" to "Notifications",
-                "description" to "Shows active listening and task progress notifications.",
-                "state" to notifState,
-                "dismissed" to isDismissedForSession("notifications"),
+            entry(
+                "notifications",
+                "Notifications",
+                "Displays active voice and background task updates.",
+                notifState,
+                "App Info -> Notifications",
             ),
-            mapOf(
-                "key" to "notification_listener",
-                "title" to "Read App Alerts",
-                "description" to "Optional: saves recent notifications locally so JARVIS can summarize them.",
-                "state" to notificationListenerState(),
-                "dismissed" to isDismissedForSession("notification_listener"),
+            entry(
+                "notification_listener",
+                "Read App Alerts",
+                "Optional: saves recent notifications locally (OTP codes redacted).",
+                notifListenerState,
+                "Settings -> Device & app notifications -> JARVIS X",
             ),
-            mapOf(
-                "key" to "battery",
-                "title" to "Background Reliability",
-                "description" to "Samsung One UI 6 sleeps background apps unless set to Unrestricted.",
-                "state" to if (batteryUnrestricted()) STATE_GRANTED else STATE_OPTIMIZED,
-                "dismissed" to isDismissedForSession("battery"),
+            entry(
+                "battery",
+                "Background Reliability",
+                if (batteryState == STATE_GRANTED) {
+                    "Unrestricted on Samsung One UI 6."
+                } else {
+                    "One UI 6 may pause background tasks until set to Unrestricted."
+                },
+                batteryState,
+                "App Info -> Battery -> Unrestricted",
             ),
         )
     }
@@ -213,6 +259,10 @@ class PermissionStateMachine(private val context: Context) {
             "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             "notification_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             "battery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            "app_info" -> Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", activity.packageName, null),
+            )
             else -> Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.fromParts("package", activity.packageName, null),
@@ -224,6 +274,10 @@ class PermissionStateMachine(private val context: Context) {
 
     companion object {
         private const val PREFS_NAME = "jarvis_x_permission_tracking"
+
+        const val BUCKET_GRANTED = "granted"
+        const val BUCKET_MISSING = "missing"
+        const val BUCKET_RESTRICTED = "restricted"
 
         const val STATE_GRANTED = "GRANTED"
         const val STATE_PARTIAL_GRANTED = "PARTIAL_GRANTED"

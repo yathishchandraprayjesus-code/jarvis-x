@@ -13,6 +13,7 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -21,13 +22,14 @@ import java.net.URLEncoder
 import java.util.Locale
 
 /**
- * Handles real device app workflows, Unicode English/Telugu contact lookup,
- * verified WhatsApp messaging, real storefront product extraction, and strict
- * external creative app launches (Canva, Google Flow, CapCut).
+ * Handles real device app discovery (including dynamic Muse detection),
+ * Unicode English/Telugu contact lookup, verified WhatsApp execution,
+ * web/media launch intents, real storefront product extraction (JSON-LD
+ * @graph + relative image URLs), and strict Canva / Google Flow / CapCut
+ * workflows using actual product images.
  *
- * Guarantees:
- * - Never substitutes an internal generator when Canva, Google Flow, or CapCut is requested.
- * - Reports LAUNCHED_AWAITING_EXPORT / DRAFT_READY instead of faking completion.
+ * Never invents fake APIs, scrapes protected services, or silently
+ * substitutes an internal generator for explicitly requested external tools.
  */
 class CreativeAndAppBridge(private val context: Context) {
 
@@ -36,20 +38,144 @@ class CreativeAndAppBridge(private val context: Context) {
     private val workspaceDir: File
         get() = File(appContext.filesDir, "jarvis_workspace").also { it.mkdirs() }
 
+    private val latestProductMetaFile: File
+        get() = File(workspaceDir, "latest_product.json")
+
+    private fun listLauncherApps(): List<Triple<String, String, String>> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolveInfos = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.packageManager.queryIntentActivities(intent, 0)
+            }
+        }.getOrDefault(emptyList())
+        return resolveInfos.mapNotNull { ri ->
+            val ai = ri.activityInfo ?: return@mapNotNull null
+            val label = runCatching { ri.loadLabel(appContext.packageManager).toString() }.getOrNull().orEmpty()
+            Triple(label, ai.packageName, ai.name)
+        }
+    }
+
     fun discoverInstalledApps(): Map<String, Boolean> {
-        val packages = mapOf(
-            "whatsapp" to "com.whatsapp",
-            "whatsapp_business" to "com.whatsapp.w4b",
-            "canva" to "com.canva.editor",
-            "capcut" to "com.lemon.lvoverseas",
-            "chrome" to "com.android.chrome",
-            "youtube" to "com.google.android.youtube",
-            "instagram" to "com.instagram.android",
-            "gmail" to "com.google.android.gm",
-            "google_tts" to "com.google.android.tts",
-            "samsung_tts" to "com.samsung.SMT",
+        val installed = mapOf(
+            "whatsapp" to isPackageInstalled("com.whatsapp"),
+            "whatsapp_business" to isPackageInstalled("com.whatsapp.w4b"),
+            "canva" to (findInstalledPackage("canva") != null),
+            "capcut" to (findInstalledPackage("capcut") != null),
+            "adobe_express" to (findInstalledPackage("adobe express") != null || isPackageInstalled("com.adobe.spark.post")),
+            "chrome" to isPackageInstalled("com.android.chrome"),
+            "youtube" to isPackageInstalled("com.google.android.youtube"),
+            "instagram" to isPackageInstalled("com.instagram.android"),
+            "gmail" to isPackageInstalled("com.google.android.gm"),
+            "muse_app" to (findMuseApp() != null),
+            "google_tts" to isPackageInstalled("com.google.android.tts"),
+            "samsung_tts" to isPackageInstalled("com.samsung.SMT"),
         )
-        return packages.mapValues { (_, pkg) -> isPackageInstalled(pkg) }
+        return installed
+    }
+
+    private fun findMuseApp(): Pair<String, String>? {
+        val candidates = listLauncherApps().filter { (label, pkg, _) ->
+            val l = label.lowercase(Locale.ROOT)
+            val p = pkg.lowercase(Locale.ROOT)
+            (l == "muse" || l.contains("meta muse") || p.contains("muse.ai") || p.contains(".muse")) &&
+                pkg != appContext.packageName
+        }
+        val best = candidates.firstOrNull() ?: return null
+        return best.first to best.second
+    }
+
+    /** Reports real Muse app / supported integration availability without inventing an API. */
+    fun detectMuse(): Map<String, Any?> {
+        val native = findMuseApp()
+        val whatsappInstalled = isPackageInstalled("com.whatsapp") || isPackageInstalled("com.whatsapp.w4b")
+        return mapOf(
+            "ok" to true,
+            "native_app_installed" to (native != null),
+            "native_app_label" to native?.first,
+            "native_app_package" to native?.second,
+            "whatsapp_channel_available" to whatsappInstalled,
+            "web_url" to "https://muse.ai",
+            "api_integration_note" to "Meta Muse has no public client API to drive personal sessions from third-party Android apps; launching native app (if installed) or muse.ai is supported cleanly.",
+        )
+    }
+
+    fun launchMuseWorkflow(prompt: String?): Map<String, Any?> {
+        if (!prompt.isNullOrBlank()) {
+            stageClipboard("JARVIS X Muse Prompt", prompt.trim())
+        }
+        val native = findMuseApp()
+        if (native != null) {
+            val launch = appContext.packageManager.getLaunchIntentForPackage(native.second)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (launch != null && runCatching { appContext.startActivity(launch); true }.getOrDefault(false)) {
+                return mapOf(
+                    "ok" to true,
+                    "status" to "OPENED_MUSE_APP",
+                    "package" to native.second,
+                    "reason" to "Opened ${native.first}${if (!prompt.isNullOrBlank()) " with your prompt copied to clipboard" else ""}.",
+                )
+            }
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://muse.ai")).apply {
+            if (isPackageInstalled("com.android.chrome")) setPackage("com.android.chrome")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val openedWeb = runCatching { appContext.startActivity(webIntent); true }.getOrDefault(false)
+        return if (openedWeb) {
+            mapOf(
+                "ok" to true,
+                "status" to "OPENED_MUSE_WEB",
+                "reason" to "No standalone Muse Android app was found. Opened muse.ai in browser${if (!prompt.isNullOrBlank()) " with your prompt on clipboard" else ""}.",
+            )
+        } else {
+            mapOf(
+                "ok" to false,
+                "status" to "MUSE_UNAVAILABLE",
+                "reason" to "No standalone Muse app is installed and no browser could open muse.ai.",
+            )
+        }
+    }
+
+    private fun findInstalledPackage(query: String): String? {
+        val key = query.trim().lowercase(Locale.ROOT)
+        val known = when {
+            key.contains("whatsapp business") -> listOf("com.whatsapp.w4b")
+            key.contains("whatsapp") || key.contains("వాట్సాప్") -> listOf("com.whatsapp", "com.whatsapp.w4b")
+            key.contains("canva") || key.contains("కాన్వా") -> listOf("com.canva.editor")
+            key.contains("capcut") || key.contains("క్యాప్") -> listOf("com.lemon.lvoverseas")
+            key.contains("adobe express") || key.contains("adobe") -> listOf("com.adobe.spark.post")
+            key.contains("chatgpt") -> listOf("com.openai.chatgpt")
+            key.contains("claude") -> listOf("com.anthropic.claude")
+            key.contains("perplexity") -> listOf("ai.perplexity.app.android")
+            key.contains("copilot") -> listOf("com.microsoft.copilot")
+            key.contains("gemini") -> listOf("com.google.android.apps.bard")
+            key.contains("chrome") || key.contains("క్రోమ్") -> listOf("com.android.chrome")
+            key.contains("youtube") || key.contains("యూట్యూబ్") -> listOf("com.google.android.youtube")
+            key.contains("instagram") || key.contains("ఇన్‌స్టా") -> listOf("com.instagram.android")
+            key.contains("gmail") || key.contains("mail") -> listOf("com.google.android.gm")
+            key.contains("settings") || key.contains("సెట్టింగ్") -> listOf("com.android.settings")
+            else -> emptyList()
+        }
+        for (pkg in known) {
+            if (isPackageInstalled(pkg)) return pkg
+        }
+        if (key.contains("muse") || key.contains("మ్యూజ్")) {
+            return findMuseApp()?.second
+        }
+        if (key.contains('.') && isPackageInstalled(key)) return key
+        // Dynamic lookup across all installed launcher apps (works for Spotify, Maps, Gallery, etc.).
+        val launcherApps = listLauncherApps()
+        val exact = launcherApps.firstOrNull { (label, pkg, _) ->
+            label.equals(query.trim(), ignoreCase = true) || pkg.equals(key, ignoreCase = true)
+        }
+        if (exact != null) return exact.second
+        val partial = launcherApps.firstOrNull { (label, pkg, _) ->
+            label.lowercase(Locale.ROOT).contains(key) || pkg.lowercase(Locale.ROOT).contains(key)
+        }
+        return partial?.second
     }
 
     fun isPackageInstalled(pkg: String): Boolean = runCatching {
@@ -63,22 +189,12 @@ class CreativeAndAppBridge(private val context: Context) {
     }.getOrDefault(false)
 
     fun openApp(appNameOrPackage: String): Map<String, Any?> {
-        val key = appNameOrPackage.trim().lowercase(Locale.ROOT)
-        val pkg = when {
-            key.contains('.') && isPackageInstalled(key) -> key
-            key.contains("whatsapp business") -> "com.whatsapp.w4b"
-            key.contains("whatsapp") || key.contains("వాట్సాప్") ->
-                if (isPackageInstalled("com.whatsapp")) "com.whatsapp" else "com.whatsapp.w4b"
-            key.contains("canva") || key.contains("కాన్వా") -> "com.canva.editor"
-            key.contains("capcut") || key.contains("క్యాప్") -> "com.lemon.lvoverseas"
-            key.contains("chrome") || key.contains("క్రోమ్") -> "com.android.chrome"
-            key.contains("youtube") || key.contains("యూట్యూబ్") -> "com.google.android.youtube"
-            key.contains("instagram") || key.contains("ఇన్‌స్టా") -> "com.instagram.android"
-            key.contains("gmail") || key.contains("mail") -> "com.google.android.gm"
-            key.contains("settings") || key.contains("సెట్టింగ్") -> "com.android.settings"
-            else -> ""
+        val raw = appNameOrPackage.trim()
+        if (raw.lowercase(Locale.ROOT).contains("muse") || raw.contains("మ్యూజ్")) {
+            return launchMuseWorkflow(null)
         }
-        if (pkg.isEmpty() || !isPackageInstalled(pkg)) {
+        val pkg = findInstalledPackage(raw)
+        if (pkg.isNullOrEmpty()) {
             return mapOf(
                 "ok" to false,
                 "status" to "APP_NOT_INSTALLED",
@@ -97,7 +213,39 @@ class CreativeAndAppBridge(private val context: Context) {
             "ok" to true,
             "status" to "LAUNCHED_AWAITING_ACTION",
             "package" to pkg,
-            "reason" to "Opened $appNameOrPackage. Opening an app is not task completion yet.",
+            "reason" to "Opened $appNameOrPackage ($pkg).",
+        )
+    }
+
+    fun searchWeb(query: String): Map<String, Any?> {
+        val q = query.trim()
+        if (q.isEmpty()) return mapOf("ok" to false, "reason" to "Search query is empty.")
+        val url = "https://www.google.com/search?q=${URLEncoder.encode(q, "UTF-8")}"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            if (isPackageInstalled("com.android.chrome")) setPackage("com.android.chrome")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        return mapOf(
+            "ok" to ok,
+            "status" to if (ok) "SEARCH_OPENED" else "LAUNCH_FAILED",
+            "reason" to if (ok) "Opened search for \"$q\"." else "Could not open browser for search.",
+        )
+    }
+
+    fun playMediaSearch(query: String): Map<String, Any?> {
+        val q = query.trim()
+        if (q.isEmpty()) return mapOf("ok" to false, "reason" to "Media query is empty.")
+        val ytUrl = "https://www.youtube.com/results?search_query=${URLEncoder.encode(q, "UTF-8")}"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ytUrl)).apply {
+            if (isPackageInstalled("com.google.android.youtube")) setPackage("com.google.android.youtube")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        return mapOf(
+            "ok" to ok,
+            "status" to if (ok) "MEDIA_SEARCH_OPENED" else "LAUNCH_FAILED",
+            "reason" to if (ok) "Opened YouTube search for \"$q\"." else "Could not open media app.",
         )
     }
 
@@ -189,7 +337,7 @@ class CreativeAndAppBridge(private val context: Context) {
                 "ok" to true,
                 "status" to "DRAFT_READY_IN_WHATSAPP",
                 "verified_sent" to false,
-                "reason" to "Opened WhatsApp chat for \"$contactName\" with your message ready. Review and tap Send (or add as Trusted Contact in Settings for auto-send).",
+                "reason" to "Opened WhatsApp chat for \"$contactName\" with your message ready. Tap Send to confirm.",
             )
         }
         if (!JarvisAccessibilityService.isBound()) {
@@ -197,7 +345,7 @@ class CreativeAndAppBridge(private val context: Context) {
                 "ok" to true,
                 "status" to "DRAFT_READY_NO_ACCESSIBILITY",
                 "verified_sent" to false,
-                "reason" to "Opened WhatsApp chat for \"$contactName\". Enable Device Control (Accessibility) to verify recipient and send automatically.",
+                "reason" to "Opened WhatsApp chat for \"$contactName\". Enable Device Control in Settings to verify recipient and send automatically.",
             )
         }
         if (JarvisAccessibilityService.automationPaused) {
@@ -209,50 +357,87 @@ class CreativeAndAppBridge(private val context: Context) {
             )
         }
 
-        // Wait for WhatsApp chat window to settle and verify header confirms recipient.
-        Thread.sleep(1500)
-        val inspection = JarvisAccessibilityService.inspectScreen()
-        if (inspection["ok"] != true) {
-            return mapOf(
-                "ok" to true,
-                "status" to "DRAFT_READY_UNVERIFIED",
-                "verified_sent" to false,
-                "reason" to "Opened WhatsApp chat, but could not verify the screen header before sending.",
-            )
-        }
-        @Suppress("UNCHECKED_CAST")
-        val elements = inspection["elements"] as? List<Map<String, Any?>> ?: emptyList()
+        // Wait for WhatsApp chat to settle (retry up to 3 times on slower launches).
+        var headerMatch = false
         val expectedToken = contactName.trim().lowercase(Locale.ROOT)
-        val headerMatch = expectedToken.isNotEmpty() && elements.any { el ->
-            val txt = (el["text"] as? String).orEmpty().lowercase(Locale.ROOT)
-            val desc = (el["content_desc"] as? String).orEmpty().lowercase(Locale.ROOT)
-            txt.contains(expectedToken) || desc.contains(expectedToken)
+        for (attempt in 0..2) {
+            Thread.sleep(if (attempt == 0) 1100L else 600L)
+            val inspection = JarvisAccessibilityService.inspectScreen()
+            if (inspection["ok"] != true) continue
+            @Suppress("UNCHECKED_CAST")
+            val elements = inspection["elements"] as? List<Map<String, Any?>> ?: emptyList()
+            headerMatch = expectedToken.isNotEmpty() && elements.any { el ->
+                val txt = (el["text"] as? String).orEmpty().lowercase(Locale.ROOT)
+                val desc = (el["content_desc"] as? String).orEmpty().lowercase(Locale.ROOT)
+                txt.contains(expectedToken) || desc.contains(expectedToken)
+            }
+            if (headerMatch) break
         }
         if (!headerMatch) {
             return mapOf(
                 "ok" to false,
                 "status" to "SAFETY_BLOCKED_HEADER_MISMATCH",
                 "verified_sent" to false,
-                "reason" to "Safety check blocked sending: WhatsApp conversation header did not confirm recipient \"$contactName\".",
+                "reason" to "Safety check blocked auto-send: WhatsApp conversation header did not confirm recipient \"$contactName\".",
             )
         }
+
+        // If intent prefill didn't populate the box, type the message explicitly.
         val clickResult = JarvisAccessibilityService.clickText("Send")
-        val sent = clickResult["ok"] == true && clickResult["ui_changed"] == true
+        var sent = clickResult["ok"] == true && clickResult["ui_changed"] == true
+        if (!sent) {
+            JarvisAccessibilityService.typeText("Type a message", body)
+            val retrySend = JarvisAccessibilityService.clickText("Send")
+            sent = retrySend["ok"] == true && retrySend["ui_changed"] == true
+        }
         return mapOf(
             "ok" to sent,
             "status" to if (sent) "VERIFIED_SENT" else "SEND_UNVERIFIED",
             "verified_sent" to sent,
             "reason" to if (sent) {
-                "Verified WhatsApp message sent to \"$contactName\"."
+                "Sent and verified WhatsApp message to \"$contactName\"."
             } else {
-                "Message draft opened for \"$contactName\", but automatic send could not be confirmed."
+                "Chat verified for \"$contactName\", but Send could not be confirmed automatically."
             },
         )
     }
 
-    /** Launches real Canva app with optional real product image & staged brief. Never substitutes internal generator. */
+    fun getLatestProduct(): Map<String, Any?> {
+        if (!latestProductMetaFile.exists()) {
+            return mapOf("ok" to false, "reason" to "No real product fetched yet.")
+        }
+        return runCatching {
+            val obj = JSONObject(latestProductMetaFile.readText(Charsets.UTF_8))
+            mapOf(
+                "ok" to true,
+                "url" to obj.optString("url"),
+                "title" to obj.optString("title"),
+                "price" to obj.optString("price"),
+                "currency" to obj.optString("currency"),
+                "local_image_filename" to obj.optString("local_image_filename").ifBlank { null },
+            )
+        }.getOrElse { mapOf("ok" to false, "reason" to "Could not read cached product metadata.") }
+    }
+
+    private fun resolveWorkspaceImage(requestedName: String?): File? {
+        if (!requestedName.isNullOrBlank()) {
+            val explicit = File(workspaceDir, File(requestedName).name)
+            if (explicit.exists() && explicit.length() > 100) return explicit
+        }
+        // Automatically reuse latest fetched real product image if available.
+        val meta = getLatestProduct()
+        val cachedName = meta["local_image_filename"] as? String
+        if (!cachedName.isNullOrBlank()) {
+            val file = File(workspaceDir, File(cachedName).name)
+            if (file.exists() && file.length() > 100) return file
+        }
+        return null
+    }
+
+    /** Launches real Canva app with real product image & brief staged. Never substitutes internal generator. */
     fun launchCanvaWorkflow(brief: String, productImageName: String?): Map<String, Any?> {
-        if (!isPackageInstalled("com.canva.editor")) {
+        val pkg = findInstalledPackage("canva")
+        if (pkg == null) {
             return mapOf(
                 "ok" to false,
                 "status" to "APP_NOT_INSTALLED",
@@ -260,8 +445,8 @@ class CreativeAndAppBridge(private val context: Context) {
             )
         }
         stageClipboard("JARVIS X Canva Brief", brief)
-        val imgFile = productImageName?.takeIf { it.isNotBlank() }?.let { File(workspaceDir, File(it).name) }
-        val intent = if (imgFile != null && imgFile.exists()) {
+        val imgFile = resolveWorkspaceImage(productImageName)
+        val intent = if (imgFile != null) {
             val uri = FileProvider.getUriForFile(
                 appContext,
                 "${appContext.packageName}.fileprovider",
@@ -269,13 +454,13 @@ class CreativeAndAppBridge(private val context: Context) {
             )
             Intent(Intent.ACTION_SEND).apply {
                 type = "image/*"
-                setPackage("com.canva.editor")
+                setPackage(pkg)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_TEXT, brief)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         } else {
-            appContext.packageManager.getLaunchIntentForPackage("com.canva.editor")
+            appContext.packageManager.getLaunchIntentForPackage(pkg)
                 ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ?: return mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "Could not launch Canva.")
         }
@@ -285,15 +470,16 @@ class CreativeAndAppBridge(private val context: Context) {
                 "ok" to true,
                 "status" to "OPENED_EXTERNAL_AWAITING_EXPORT",
                 "started_at_ms" to System.currentTimeMillis(),
-                "used_real_product_image" to (imgFile != null && imgFile.exists()),
-                "reason" to "Opened Canva with your brief copied to clipboard${if (imgFile != null && imgFile.exists()) " and real product photo attached" else ""}. Finish and export in Canva, then ask JARVIS X to verify the export.",
+                "used_real_product_image" to (imgFile != null),
+                "product_image_filename" to imgFile?.name,
+                "reason" to "Opened Canva with your brief copied to clipboard${if (imgFile != null) " and real product photo attached (${imgFile.name})" else ""}. Export when ready, then tap Verify Export.",
             )
         } else {
             mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "Canva could not be opened on this device.")
         }
     }
 
-    /** Opens Google Flow in Chrome with prompt copied to clipboard. Never substitutes internal video generator. */
+    /** Opens Google Flow in Chrome, stages prompt on clipboard, and attempts Accessibility prompt insertion if bound. */
     fun launchGoogleFlowWorkflow(prompt: String, customUrl: String?): Map<String, Any?> {
         stageClipboard("JARVIS X Google Flow Prompt", prompt)
         val targetUrl = customUrl?.takeIf { it.startsWith("https://") } ?: DEFAULT_GOOGLE_FLOW_URL
@@ -302,26 +488,39 @@ class CreativeAndAppBridge(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val started = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
-        return if (started) {
-            mapOf(
-                "ok" to true,
-                "status" to "OPENED_EXTERNAL_AWAITING_EXPORT",
-                "started_at_ms" to System.currentTimeMillis(),
-                "url" to targetUrl,
-                "reason" to "Opened Google Flow in Chrome with your prompt copied to clipboard. Generate & download your clip in Flow, then tap Verify Export.",
-            )
-        } else {
-            mapOf(
+        if (!started) {
+            return mapOf(
                 "ok" to false,
                 "status" to "LAUNCH_FAILED",
                 "reason" to "Prompt copied to clipboard, but Chrome/browser could not be launched cleanly.",
             )
         }
+
+        var promptStagedInUi = false
+        if (JarvisAccessibilityService.isBound() && !JarvisAccessibilityService.automationPaused && prompt.isNotBlank()) {
+            Thread.sleep(1600)
+            val typed = JarvisAccessibilityService.typeText("Describe", prompt)
+            promptStagedInUi = typed["ok"] == true
+        }
+
+        return mapOf(
+            "ok" to true,
+            "status" to "OPENED_EXTERNAL_AWAITING_EXPORT",
+            "started_at_ms" to System.currentTimeMillis(),
+            "url" to targetUrl,
+            "prompt_staged_in_ui" to promptStagedInUi,
+            "reason" to if (promptStagedInUi) {
+                "Opened Google Flow and staged your prompt in the input box. Generate & download your clip in Flow, then tap Verify Export."
+            } else {
+                "Opened Google Flow in Chrome with your prompt copied to clipboard. Sign in if prompted, paste and generate your clip, then tap Verify Export."
+            },
+        )
     }
 
-    /** Opens real CapCut app with optional exported video & editing notes. Never renders a replacement video internally. */
+    /** Opens real CapCut app with optional exported video OR real product image staged. Never substitutes internal renderer. */
     fun launchCapCutWorkflow(brief: String, videoFilename: String?): Map<String, Any?> {
-        if (!isPackageInstalled("com.lemon.lvoverseas")) {
+        val pkg = findInstalledPackage("capcut")
+        if (pkg == null) {
             return mapOf(
                 "ok" to false,
                 "status" to "APP_NOT_INSTALLED",
@@ -329,21 +528,27 @@ class CreativeAndAppBridge(private val context: Context) {
             )
         }
         stageClipboard("JARVIS X CapCut Edit Brief", brief)
-        val videoFile = videoFilename?.takeIf { it.isNotBlank() }?.let { File(workspaceDir, File(it).name) }
-        val intent = if (videoFile != null && videoFile.exists()) {
+        val explicitVideo = videoFilename?.takeIf { it.isNotBlank() }?.let { File(workspaceDir, File(it).name) }
+        val mediaFile = if (explicitVideo != null && explicitVideo.exists()) {
+            explicitVideo
+        } else {
+            resolveWorkspaceImage(null)
+        }
+        val intent = if (mediaFile != null) {
+            val isImage = mediaFile.extension.lowercase(Locale.ROOT) in listOf("jpg", "jpeg", "png", "webp")
             val uri = FileProvider.getUriForFile(
                 appContext,
                 "${appContext.packageName}.fileprovider",
-                videoFile,
+                mediaFile,
             )
             Intent(Intent.ACTION_SEND).apply {
-                type = "video/*"
-                setPackage("com.lemon.lvoverseas")
+                type = if (isImage) "image/*" else "video/*"
+                setPackage(pkg)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         } else {
-            appContext.packageManager.getLaunchIntentForPackage("com.lemon.lvoverseas")
+            appContext.packageManager.getLaunchIntentForPackage(pkg)
                 ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ?: return mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "Could not launch CapCut.")
         }
@@ -353,7 +558,9 @@ class CreativeAndAppBridge(private val context: Context) {
                 "ok" to true,
                 "status" to "OPENED_EXTERNAL_AWAITING_EXPORT",
                 "started_at_ms" to System.currentTimeMillis(),
-                "reason" to "Opened CapCut with your editing brief on clipboard. Export your video in CapCut, then ask JARVIS X to verify the export.",
+                "used_real_product_media" to (mediaFile != null),
+                "media_filename" to mediaFile?.name,
+                "reason" to "Opened CapCut with your editing brief on clipboard${if (mediaFile != null) " and real product media attached (${mediaFile.name})" else ""}. Export your video in CapCut, then tap Verify Export.",
             )
         } else {
             mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "CapCut could not be opened on this device.")
@@ -369,7 +576,7 @@ class CreativeAndAppBridge(private val context: Context) {
             return mapOf(
                 "ok" to false,
                 "error_code" to "PERMISSION_REQUIRED",
-                "reason" to "Photos & Videos permission is needed to detect newly exported files.",
+                "reason" to "Photos & Videos permission is needed to verify newly exported files.",
             )
         }
         val sinceSec = sinceEpochMs / 1000L
@@ -379,14 +586,18 @@ class CreativeAndAppBridge(private val context: Context) {
         found.sortByDescending { (it["date_added_ms"] as? Long) ?: 0L }
         return mapOf(
             "ok" to true,
+            "verified" to found.isNotEmpty(),
             "permission_state" to permState,
             "count" to found.size,
             "exports" to found.take(10),
             "reason" to when {
-                found.isNotEmpty() -> "Verified ${found.size} newly exported media file(s)."
+                found.isNotEmpty() -> {
+                    val newest = found.first()
+                    "Verified export: ${newest["name"]} (${newest["size_bytes"]} bytes)."
+                }
                 permState == PermissionStateMachine.STATE_PARTIAL_GRANTED ->
-                    "No newly exported file visible under partial media access. Grant full access or select the exported file."
-                else -> "No newly exported media file detected since workflow started."
+                    "No newly exported file visible under partial media access. Grant full Photos & Videos access in App Info if needed."
+                else -> "No newly exported media file detected yet since workflow started."
             },
         )
     }
@@ -431,13 +642,14 @@ class CreativeAndAppBridge(private val context: Context) {
         }
     }
 
-    /** HTTPS-only storefront fetch extracting real product metadata & saving real product photo locally. */
+    /** HTTPS-only storefront fetch supporting JSON-LD @graph/arrays, HTML entity decoding, and relative image URLs. */
     fun fetchProductFromUrl(rawUrl: String): Map<String, Any?> {
         val cleanUrl = rawUrl.trim()
         if (!cleanUrl.startsWith("https://")) {
             return mapOf("ok" to false, "reason" to "Please provide an HTTPS storefront/product URL.")
         }
         return runCatching {
+            val baseUri = Uri.parse(cleanUrl)
             val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
@@ -450,39 +662,57 @@ class CreativeAndAppBridge(private val context: Context) {
                 conn.disconnect()
                 return mapOf("ok" to false, "reason" to "Storefront returned HTTP $code.")
             }
-            val html = conn.inputStream.bufferedReader().use { it.readText().take(250_000) }
+            val html = conn.inputStream.bufferedReader().use { it.readText().take(300_000) }
             conn.disconnect()
 
-            var title = extractMeta(html, "og:title")
-                ?: Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                    .find(html)?.groupValues?.getOrNull(1)?.trim()
-                ?: ""
-            var imageUrl = extractMeta(html, "og:image") ?: ""
+            var title = decodeEntities(
+                extractMeta(html, "og:title")
+                    ?: Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        .find(html)?.groupValues?.getOrNull(1)?.trim()
+                    ?: ""
+            )
+            var imageUrl = resolveUrl(baseUri, decodeEntities(extractMeta(html, "og:image") ?: ""))
             var price = extractMeta(html, "product:price:amount") ?: ""
             var currency = extractMeta(html, "product:price:currency") ?: ""
-            var description = extractMeta(html, "og:description") ?: extractMeta(html, "description") ?: ""
+            var description = decodeEntities(extractMeta(html, "og:description") ?: extractMeta(html, "description") ?: "")
 
-            // Prefer JSON-LD Product block when available.
+            // Inspect JSON-LD blocks including arrays and @graph structures (Shopify, Fourthwall, WooCommerce).
             val ldMatches = Regex(
                 """<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
                 setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
             ).findAll(html)
             for (m in ldMatches) {
                 val jsonText = m.groupValues[1].trim()
-                runCatching {
-                    val obj = JSONObject(jsonText)
-                    if (obj.optString("@type").contains("Product", ignoreCase = true)) {
-                        if (obj.optString("name").isNotBlank()) title = obj.optString("name")
-                        if (obj.optString("description").isNotBlank()) description = obj.optString("description")
-                        val img = obj.opt("image")
-                        if (img is String && img.startsWith("https://")) imageUrl = img
-                        val offers = obj.optJSONObject("offers")
-                        if (offers != null) {
-                            if (offers.optString("price").isNotBlank()) price = offers.optString("price")
-                            if (offers.optString("priceCurrency").isNotBlank()) currency = offers.optString("priceCurrency")
-                        }
-                    }
+                val candidates = flattenJsonLdObjects(jsonText)
+                val productObj = candidates.firstOrNull {
+                    it.optString("@type").contains("Product", ignoreCase = true)
+                } ?: continue
+                if (productObj.optString("name").isNotBlank()) title = decodeEntities(productObj.optString("name"))
+                if (productObj.optString("description").isNotBlank()) {
+                    description = decodeEntities(productObj.optString("description"))
                 }
+                val imgField: Any? = productObj.opt("image")
+                val rawImg = when (imgField) {
+                    is String -> imgField
+                    is JSONArray -> imgField.optString(0)
+                    is JSONObject -> imgField.optString("url")
+                    null -> ""
+                    else -> ""
+                }
+                val resolved = resolveUrl(baseUri, rawImg)
+                if (resolved.startsWith("https://")) imageUrl = resolved
+                val offers: Any? = productObj.opt("offers")
+                val offerObj = when (offers) {
+                    is JSONObject -> offers
+                    is JSONArray -> offers.optJSONObject(0)
+                    null -> null
+                    else -> null
+                }
+                if (offerObj != null) {
+                    if (offerObj.optString("price").isNotBlank()) price = offerObj.optString("price")
+                    if (offerObj.optString("priceCurrency").isNotBlank()) currency = offerObj.optString("priceCurrency")
+                }
+                break
             }
 
             if (title.isBlank() && imageUrl.isBlank()) {
@@ -511,6 +741,16 @@ class CreativeAndAppBridge(private val context: Context) {
                 imgConn.disconnect()
             }
 
+            val meta = JSONObject()
+                .put("url", cleanUrl)
+                .put("title", title.take(180))
+                .put("description", description.take(500))
+                .put("price", price)
+                .put("currency", currency)
+                .put("image_url", imageUrl)
+                .put("local_image_filename", localImageFilename.orEmpty())
+            latestProductMetaFile.writeText(meta.toString(), Charsets.UTF_8)
+
             mapOf(
                 "ok" to true,
                 "url" to cleanUrl,
@@ -526,6 +766,44 @@ class CreativeAndAppBridge(private val context: Context) {
         }
     }
 
+    private fun flattenJsonLdObjects(raw: String): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        runCatching {
+            if (raw.startsWith("[")) {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(it) }
+            } else {
+                val obj = JSONObject(raw)
+                out.add(obj)
+                val graph = obj.optJSONArray("@graph")
+                if (graph != null) {
+                    for (i in 0 until graph.length()) graph.optJSONObject(i)?.let { out.add(it) }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun resolveUrl(base: Uri, candidate: String): String {
+        val trimmed = candidate.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("https://")) return trimmed
+        if (trimmed.startsWith("//")) return "https:$trimmed"
+        if (trimmed.startsWith("/")) {
+            val host = base.host ?: return ""
+            return "https://$host$trimmed"
+        }
+        return ""
+    }
+
+    private fun decodeEntities(text: String): String = text
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+
     private fun extractMeta(html: String, key: String): String? {
         val escaped = Regex.escape(key)
         val p1 = Regex(
@@ -537,6 +815,293 @@ class CreativeAndAppBridge(private val context: Context) {
             RegexOption.IGNORE_CASE,
         )
         return (p1.find(html) ?: p2.find(html))?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    /** Launches real Adobe Express app with brief & optional real product image. Never substitutes internal generator. */
+    fun launchAdobeExpressWorkflow(brief: String, productImageName: String?): Map<String, Any?> {
+        val pkg = if (isPackageInstalled("com.adobe.spark.post")) {
+            "com.adobe.spark.post"
+        } else {
+            findInstalledPackage("adobe express")
+        }
+        if (pkg == null) {
+            return mapOf(
+                "ok" to false,
+                "status" to "APP_NOT_INSTALLED",
+                "reason" to "Adobe Express is not installed on this device. Install Adobe Express to continue there — JARVIS X will not substitute an internal generator.",
+            )
+        }
+        stageClipboard("JARVIS X Adobe Express Brief", brief)
+        val imgFile = resolveWorkspaceImage(productImageName)
+        val intent = if (imgFile != null) {
+            val uri = FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                imgFile,
+            )
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/*"
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, brief)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            appContext.packageManager.getLaunchIntentForPackage(pkg)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ?: return mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "Could not launch Adobe Express.")
+        }
+        val started = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        return if (started) {
+            mapOf(
+                "ok" to true,
+                "status" to "OPENED_EXTERNAL_AWAITING_EXPORT",
+                "started_at_ms" to System.currentTimeMillis(),
+                "used_real_product_image" to (imgFile != null),
+                "product_image_filename" to imgFile?.name,
+                "reason" to "Opened Adobe Express with brief on clipboard${if (imgFile != null) " and real product photo (${imgFile.name})" else ""}. Export when ready, then tap Verify Export.",
+            )
+        } else {
+            mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "Adobe Express could not be opened on this device.")
+        }
+    }
+
+    /** Safe dialer handoff (uses ACTION_DIAL — no dangerous CALL_PHONE permission needed). */
+    fun dialContact(phoneNumber: String, displayName: String?): Map<String, Any?> {
+        val cleaned = phoneNumber.replace(Regex("[^0-9+*#]"), "")
+        if (cleaned.count { it.isDigit() } < 3) {
+            return mapOf("ok" to false, "reason" to "Valid phone number is required to open the dialer.")
+        }
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        return mapOf(
+            "ok" to ok,
+            "status" to if (ok) "DIALER_OPENED" else "DIAL_FAILED",
+            "reason" to if (ok) {
+                "Opened phone dialer for ${displayName?.ifBlank { cleaned } ?: cleaned}. Tap Call to place the call."
+            } else {
+                "Could not open the phone dialer."
+            },
+        )
+    }
+
+    /** Dispatches standard media playback / volume commands without extra permissions. */
+    fun controlMedia(action: String): Map<String, Any?> {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            ?: return mapOf("ok" to false, "reason" to "AudioManager unavailable.")
+        val normalized = action.trim().lowercase(Locale.ROOT)
+        return when (normalized) {
+            "volume_up" -> {
+                am.adjustStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.ADJUST_RAISE,
+                    android.media.AudioManager.FLAG_SHOW_UI,
+                )
+                mapOf("ok" to true, "action" to normalized, "reason" to "Increased media volume.")
+            }
+            "volume_down" -> {
+                am.adjustStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.ADJUST_LOWER,
+                    android.media.AudioManager.FLAG_SHOW_UI,
+                )
+                mapOf("ok" to true, "action" to normalized, "reason" to "Lowered media volume.")
+            }
+            "mute" -> {
+                am.adjustStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.ADJUST_TOGGLE_MUTE,
+                    android.media.AudioManager.FLAG_SHOW_UI,
+                )
+                mapOf("ok" to true, "action" to normalized, "reason" to "Toggled media mute.")
+            }
+            else -> {
+                val keyCode = when (normalized) {
+                    "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+                    "play", "resume" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+                    "toggle", "play_pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    "next", "skip" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+                    "previous", "prev" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    else -> return mapOf("ok" to false, "reason" to "Unsupported media action: $action")
+                }
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+                mapOf("ok" to true, "action" to normalized, "reason" to "Sent media control: $normalized.")
+            }
+        }
+    }
+
+    /** Audits a real HTTPS storefront (Fourthwall/Shopify/etc.) without inventing orders, sales, or traffic. */
+    fun auditFourthwallStorefront(rawUrl: String): Map<String, Any?> {
+        val cleanUrl = rawUrl.trim()
+        if (!cleanUrl.startsWith("https://")) {
+            return mapOf("ok" to false, "reason" to "Provide an HTTPS storefront URL (e.g. https://graceoflord.fourthwall.com).")
+        }
+        return runCatching {
+            val baseUri = Uri.parse(cleanUrl)
+            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS-X/1.1")
+            }
+            val code = conn.responseCode
+            val html = if (code in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText().take(300_000) }
+            } else {
+                ""
+            }
+            conn.disconnect()
+            if (code !in 200..299) {
+                return mapOf(
+                    "ok" to false,
+                    "http_status" to code,
+                    "reason" to "Storefront returned HTTP $code.",
+                )
+            }
+            val siteTitle = decodeEntities(
+                extractMeta(html, "og:title")
+                    ?: Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        .find(html)?.groupValues?.getOrNull(1)?.trim()
+                    ?: ""
+            )
+            val metaDesc = decodeEntities(extractMeta(html, "og:description") ?: extractMeta(html, "description") ?: "")
+            val ogImage = resolveUrl(baseUri, decodeEntities(extractMeta(html, "og:image") ?: ""))
+
+            val productHrefRegex = Regex("""href=["']((?:https?://[^"']+)?/(?:products|collections)/[^"'?#]+)["']""", RegexOption.IGNORE_CASE)
+            val productLinks = LinkedHashSet<String>()
+            for (m in productHrefRegex.findAll(html)) {
+                val resolved = resolveUrl(baseUri, m.groupValues[1])
+                if (resolved.startsWith("https://")) productLinks.add(resolved)
+                if (productLinks.size >= 8) break
+            }
+
+            val issues = mutableListOf<String>()
+            if (siteTitle.isBlank()) issues.add("Missing storefront title / og:title")
+            if (metaDesc.isBlank()) issues.add("Missing storefront description / og:description")
+            if (ogImage.isBlank()) issues.add("Missing storefront social preview image (og:image)")
+            if (productLinks.isEmpty()) issues.add("No /products/ links detected in initial HTML (may be client-rendered)")
+
+            val sampledProducts = mutableListOf<Map<String, Any?>>()
+            for (link in productLinks.take(3)) {
+                val info = fetchProductFromUrl(link)
+                if (info["ok"] == true) {
+                    val prodIssues = mutableListOf<String>()
+                    if ((info["price"] as? String).isNullOrBlank()) prodIssues.add("missing price")
+                    if ((info["description"] as? String).isNullOrBlank()) prodIssues.add("missing description")
+                    if ((info["local_image_filename"] as? String).isNullOrBlank()) prodIssues.add("missing downloadable image")
+                    sampledProducts.add(
+                        mapOf(
+                            "url" to link,
+                            "title" to info["title"],
+                            "price" to info["price"],
+                            "currency" to info["currency"],
+                            "local_image_filename" to info["local_image_filename"],
+                            "issues" to prodIssues,
+                        )
+                    )
+                }
+            }
+
+            mapOf(
+                "ok" to true,
+                "url" to cleanUrl,
+                "http_status" to code,
+                "site_title" to siteTitle,
+                "product_links_found" to productLinks.size,
+                "sampled_products" to sampledProducts,
+                "issues" to issues,
+                "analytics_note" to "Public storefront inspection only — live orders, revenue, and traffic require authenticated Fourthwall dashboard access.",
+                "reason" to "Audited $cleanUrl (HTTP $code): ${productLinks.size} product link(s) found, ${sampledProducts.size} sampled, ${issues.size} presentation issue(s).",
+            )
+        }.getOrElse { err ->
+            mapOf("ok" to false, "reason" to "Storefront audit failed: ${err.message ?: "network error"}")
+        }
+    }
+
+    /**
+     * Calls the authenticated Windows PC Companion from native Kotlin so the
+     * pairing token remains encrypted inside Android Keystore and never crosses Dart.
+     *
+     * Allows https:// endpoints everywhere and http:// strictly on loopback/private LAN hosts.
+     */
+    fun performPcRequest(
+        baseUrl: String,
+        action: String,
+        argsJson: String,
+        keyStore: SecureKeyStore,
+    ): Map<String, Any?> {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) {
+            return mapOf("ok" to false, "status" to "PC_NOT_CONFIGURED", "reason" to "Set your Windows PC Companion URL in Settings first.")
+        }
+        val uri = runCatching { Uri.parse(cleanBase) }.getOrNull()
+            ?: return mapOf("ok" to false, "reason" to "Invalid PC Companion URL.")
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val isPrivateHost = host == "127.0.0.1" || host == "localhost" ||
+            host.startsWith("10.") || host.startsWith("192.168.") ||
+            Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(host)
+        if (scheme != "https" && !(scheme == "http" && isPrivateHost)) {
+            return mapOf(
+                "ok" to false,
+                "status" to "INSECURE_URL_BLOCKED",
+                "reason" to "Use https:// (or local LAN/localhost http:// via VPN/Tailscale) for the PC Companion.",
+            )
+        }
+        val token = keyStore.getApiKeyInternal(SecureKeyStore.SLOT_PC_COMPANION)
+        if (token.isNullOrBlank()) {
+            return mapOf("ok" to false, "status" to "PC_TOKEN_MISSING", "reason" to "Save your JARVIS_PC_TOKEN in Settings -> Windows PC Companion.")
+        }
+        return runCatching {
+            val payload = JSONObject()
+                .put("action", action)
+                .put("args", runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject()))
+                .toString()
+            val conn = (URL("$cleanBase/command").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 5_000
+                readTimeout = 10_000
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("X-Jarvis-Token", token)
+            }
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText().take(200_000) }.orEmpty()
+            conn.disconnect()
+            if (code == 401) {
+                return mapOf("ok" to false, "status" to "PC_UNAUTHORIZED", "reason" to "PC Companion rejected the pairing token (HTTP 401).")
+            }
+            if (code !in 200..299) {
+                return mapOf("ok" to false, "status" to "PC_HTTP_ERROR", "reason" to "PC Companion returned HTTP $code.")
+            }
+            val parsed = JSONObject(raw)
+            jsonToMap(parsed)
+        }.getOrElse { err ->
+            mapOf("ok" to false, "status" to "PC_UNREACHABLE", "reason" to "Could not reach Windows PC Companion: ${err.message ?: "connection failed"}")
+        }
+    }
+
+    private fun jsonToMap(obj: JSONObject): Map<String, Any?> {
+        val out = mutableMapOf<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = jsonValue(obj.opt(k))
+        }
+        return out
+    }
+
+    private fun jsonValue(v: Any?): Any? = when (v) {
+        JSONObject.NULL, null -> null
+        is JSONObject -> jsonToMap(v)
+        is JSONArray -> (0 until v.length()).map { jsonValue(v.opt(it)) }
+        else -> v
     }
 
     private fun stageClipboard(label: String, text: String) {
