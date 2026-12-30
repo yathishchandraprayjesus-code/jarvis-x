@@ -518,10 +518,12 @@ class ScreenVisionStatus {
 
 class AiConfigStatus {
   const AiConfigStatus({
-    this.hasGeminiKey = false,
+    this.configured = false,
+    this.mode = 'unconfigured',
     this.model = 'gemini-3.5-flash-lite',
   });
 
-  final bool hasGeminiKey;
+  final bool configured;
+  final String mode; // 'backend' | 'device_keystore' | 'unconfigured'
   final String model;
 }

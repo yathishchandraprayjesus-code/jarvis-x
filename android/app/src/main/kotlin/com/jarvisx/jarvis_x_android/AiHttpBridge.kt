@@ -8,13 +8,33 @@ import java.net.URL
 /**
  * Native HTTPS client for Google Gemini generateContent with function calling.
  *
- * Security & reliability choices:
- * - Reads the decrypted BYO API key directly from SecureKeyStore so the key
- *   never enters the Dart isolate or UI layer.
- * - Uses thinkingConfig.thinkingLevel = "MEDIUM" on Gemini 3.5 Flash-Lite so
- *   multi-step tool calls do not terminate prematurely (per Google API docs).
+ * Zero manual API-key entry inside the app:
+ * 1. Preferred: server-side authenticated backend proxy (`backend/gemini_proxy.py`)
+ *    configured once at build time via gitignored `android/developer.properties`
+ *    (`JARVIS_AI_BACKEND_URL` + `JARVIS_AI_BACKEND_TOKEN`). GEMINI_API_KEY stays
+ *    strictly on the server and never enters the APK, source code, or logs.
+ * 2. Backward-compatible fallback: preserves any existing Gemini key already
+ *    stored encrypted in Android Keystore (`SecureKeyStore.SLOT_GEMINI`) without
+ *    exposing, deleting, or asking the user to re-enter it.
+ *
+ * Preserves `thinkingConfig.thinkingLevel = "MEDIUM"` on Gemini 3.5 Flash-Lite so
+ * multi-step tool calls do not terminate prematurely.
  */
 class AiHttpBridge(private val keyStore: SecureKeyStore) {
+
+    fun connectionMode(): String {
+        val backendUrl = BuildConfig.AI_BACKEND_URL.trim().trimEnd('/')
+        val backendToken = BuildConfig.AI_BACKEND_TOKEN.trim()
+        if (backendUrl.isNotEmpty() && backendToken.isNotEmpty() && isAllowedBackendUrl(backendUrl)) {
+            return MODE_BACKEND
+        }
+        if (keyStore.hasApiKey(SecureKeyStore.SLOT_GEMINI)) {
+            return MODE_DEVICE_KEYSTORE
+        }
+        return MODE_UNCONFIGURED
+    }
+
+    fun isConfigured(): Boolean = connectionMode() != MODE_UNCONFIGURED
 
     fun generateWithTools(
         model: String,
@@ -23,15 +43,16 @@ class AiHttpBridge(private val keyStore: SecureKeyStore) {
         toolsJson: String,
         attachScreenFrame: Boolean,
     ): Map<String, Any?> {
-        val apiKey = keyStore.getApiKeyInternal(SecureKeyStore.SLOT_GEMINI)
-            ?: return mapOf(
+        val mode = connectionMode()
+        if (mode == MODE_UNCONFIGURED) {
+            return mapOf(
                 "ok" to false,
-                "error_code" to "NO_API_KEY",
-                "error_message" to "No Gemini API key configured. Add your key in Settings to enable full English & Telugu reasoning.",
+                "error_code" to "AI_NOT_CONFIGURED",
+                "error_message" to "AI service is not configured for this build. Direct device controls remain available.",
             )
+        }
 
         val effectiveModel = model.trim().ifEmpty { DEFAULT_MODEL }
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$effectiveModel:generateContent"
 
         return runCatching {
             val contents = JSONArray(contentsJson)
@@ -55,65 +76,132 @@ class AiHttpBridge(private val keyStore: SecureKeyStore) {
                 }
             }
 
+            val genCfg = JSONObject().put("temperature", 0.35)
+            if (effectiveModel.contains("3.5-flash-lite") || effectiveModel.contains("3.1-flash-lite")) {
+                genCfg.put("thinkingConfig", JSONObject().put("thinkingLevel", "MEDIUM"))
+            }
+
+            val toolsArr = JSONArray(toolsJson)
             val body = JSONObject().apply {
                 put(
                     "systemInstruction",
                     JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))),
                 )
                 put("contents", contents)
-                val toolsArr = JSONArray(toolsJson)
                 if (toolsArr.length() > 0) {
                     put("tools", JSONArray().put(JSONObject().put("functionDeclarations", toolsArr)))
-                }
-                val genCfg = JSONObject().put("temperature", 0.35)
-                if (effectiveModel.contains("3.5-flash-lite") || effectiveModel.contains("3.1-flash-lite")) {
-                    genCfg.put("thinkingConfig", JSONObject().put("thinkingLevel", "MEDIUM"))
                 }
                 put("generationConfig", genCfg)
             }
 
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 12_000
-                readTimeout = 30_000
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("x-goog-api-key", apiKey)
-            }
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-
-            val status = conn.responseCode
-            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-
-            if (status !in 200..299) {
-                val friendly = when (status) {
-                    401, 403 -> "Gemini API key was rejected (HTTP $status). Update your key in Settings."
-                    429 -> "Gemini API rate limit or quota reached (HTTP 429). Try again shortly."
-                    else -> "Gemini API request failed (HTTP $status)."
-                }
-                return mapOf(
-                    "ok" to false,
-                    "error_code" to "HTTP_$status",
-                    "error_message" to friendly,
+            if (mode == MODE_BACKEND) {
+                val backendUrl = BuildConfig.AI_BACKEND_URL.trim().trimEnd('/')
+                val backendToken = BuildConfig.AI_BACKEND_TOKEN.trim()
+                val proxyBody = JSONObject(body.toString()).put("model", effectiveModel)
+                return postJson(
+                    endpoint = "$backendUrl/v1/generate",
+                    bodyText = proxyBody.toString(),
+                    authHeaderName = "X-Jarvis-App-Token",
+                    authHeaderValue = backendToken,
+                    effectiveModel = effectiveModel,
+                    unwrapProxyEnvelope = true,
                 )
             }
-            mapOf(
-                "ok" to true,
-                "model" to effectiveModel,
-                "raw_json" to raw,
+
+            val apiKey = keyStore.getApiKeyInternal(SecureKeyStore.SLOT_GEMINI)
+                ?: return mapOf(
+                    "ok" to false,
+                    "error_code" to "AI_NOT_CONFIGURED",
+                    "error_message" to "AI service is not configured for this build. Direct device controls remain available.",
+                )
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$effectiveModel:generateContent"
+            postJson(
+                endpoint = endpoint,
+                bodyText = body.toString(),
+                authHeaderName = "x-goog-api-key",
+                authHeaderValue = apiKey,
+                effectiveModel = effectiveModel,
+                unwrapProxyEnvelope = false,
             )
-        }.getOrElse { err ->
+        }.getOrElse {
             mapOf(
                 "ok" to false,
                 "error_code" to "NETWORK_ERROR",
-                "error_message" to "Could not reach Gemini API: ${err.message ?: "check internet connection"}",
+                "error_message" to "Could not reach AI service. Check internet connection.",
             )
         }
     }
 
+    private fun postJson(
+        endpoint: String,
+        bodyText: String,
+        authHeaderName: String,
+        authHeaderValue: String,
+        effectiveModel: String,
+        unwrapProxyEnvelope: Boolean,
+    ): Map<String, Any?> {
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12_000
+            readTimeout = 30_000
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty(authHeaderName, authHeaderValue)
+        }
+        conn.outputStream.use { it.write(bodyText.toByteArray(Charsets.UTF_8)) }
+
+        val status = conn.responseCode
+        val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+        val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+
+        if (status !in 200..299) {
+            val friendly = when (status) {
+                401, 403 -> "AI service rejected authentication (HTTP $status)."
+                429 -> "AI service rate limit or quota reached (HTTP 429). Try again shortly."
+                else -> "AI service request failed (HTTP $status)."
+            }
+            return mapOf(
+                "ok" to false,
+                "error_code" to "HTTP_$status",
+                "error_message" to friendly,
+            )
+        }
+
+        if (unwrapProxyEnvelope) {
+            val envelope = JSONObject(raw)
+            if (!envelope.optBoolean("ok", false)) {
+                return mapOf(
+                    "ok" to false,
+                    "error_code" to envelope.optString("error_code", "BACKEND_ERROR"),
+                    "error_message" to envelope.optString("error_message", "AI backend returned an error."),
+                )
+            }
+            return mapOf(
+                "ok" to true,
+                "model" to envelope.optString("model", effectiveModel),
+                "raw_json" to envelope.optString("raw_json", "{}"),
+            )
+        }
+
+        return mapOf(
+            "ok" to true,
+            "model" to effectiveModel,
+            "raw_json" to raw,
+        )
+    }
+
+    private fun isAllowedBackendUrl(url: String): Boolean {
+        val low = url.lowercase()
+        return low.startsWith("https://") ||
+            low.startsWith("http://127.0.0.1") ||
+            low.startsWith("http://localhost")
+    }
+
     companion object {
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        const val MODE_BACKEND = "backend"
+        const val MODE_DEVICE_KEYSTORE = "device_keystore"
+        const val MODE_UNCONFIGURED = "unconfigured"
     }
 }

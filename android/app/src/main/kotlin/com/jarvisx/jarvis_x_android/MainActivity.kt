@@ -278,19 +278,14 @@ class MainActivity : FlutterActivity() {
                 apps.performPcRequest(url, action, argsJson, keyStore)
             }
 
-            // --- Secure Keystore & AI Proxy (key NEVER returned to Dart) ---
+            // --- Protected AI Service Status (no manual key entry or secret leakage to Dart) ---
             "getAiConfig" -> result.success(
                 mapOf(
-                    "has_gemini_key" to keyStore.hasApiKey(SecureKeyStore.SLOT_GEMINI),
+                    "configured" to aiBridge.isConfigured(),
+                    "mode" to aiBridge.connectionMode(),
                     "model" to (db.getSetting("gemini_active_model") ?: AiHttpBridge.DEFAULT_MODEL),
                 )
             )
-            "saveGeminiApiKey" -> {
-                val raw = call.argument<String>("apiKey").orEmpty()
-                val ok = keyStore.saveApiKey(SecureKeyStore.SLOT_GEMINI, raw)
-                db.insertAuditLog("ai.key_updated", "owner", if (raw.isBlank()) "cleared" else "updated")
-                result.success(mapOf("ok" to ok, "has_gemini_key" to keyStore.hasApiKey(SecureKeyStore.SLOT_GEMINI)))
-            }
             "setGeminiModel" -> {
                 val model = call.argument<String>("model")?.trim().orEmpty()
                 if (model.isNotEmpty()) db.putSetting("gemini_active_model", model)

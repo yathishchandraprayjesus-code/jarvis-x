@@ -13,10 +13,40 @@ if (hasReleaseKeystore) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+val developerProperties = Properties()
+val developerPropertiesFile = rootProject.file("developer.properties")
+if (developerPropertiesFile.exists()) {
+    FileInputStream(developerPropertiesFile).use { developerProperties.load(it) }
+}
+val aiBackendUrl = (
+    developerProperties.getProperty("JARVIS_AI_BACKEND_URL")
+        ?: System.getenv("JARVIS_AI_BACKEND_URL")
+        ?: ""
+).trim()
+val aiBackendToken = (
+    developerProperties.getProperty("JARVIS_AI_BACKEND_TOKEN")
+        ?: System.getenv("JARVIS_AI_BACKEND_TOKEN")
+        ?: ""
+).trim()
+if (developerProperties.containsKey("GEMINI_API_KEY") ||
+    aiBackendToken.startsWith("AIza") ||
+    aiBackendUrl.contains("AIza")
+) {
+    throw GradleException(
+        "Refusing to embed a Gemini API key in the Android APK. Host GEMINI_API_KEY on backend/gemini_proxy.py and provide only JARVIS_AI_BACKEND_URL + JARVIS_AI_BACKEND_TOKEN."
+    )
+}
+val escapedBackendUrl = aiBackendUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+val escapedBackendToken = aiBackendToken.replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     namespace = "com.jarvisx.jarvis_x_android"
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -29,6 +59,8 @@ android {
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        buildConfigField("String", "AI_BACKEND_URL", "\"$escapedBackendUrl\"")
+        buildConfigField("String", "AI_BACKEND_TOKEN", "\"$escapedBackendToken\"")
     }
 
     signingConfigs {

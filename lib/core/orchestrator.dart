@@ -315,11 +315,6 @@ class AssistantOrchestrator extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> saveGeminiApiKey(String key) async {
-    _aiConfig = await bridge.saveGeminiApiKey(key);
-    _safeNotify();
-  }
-
   Future<void> setGeminiModel(String model) async {
     await bridge.setGeminiModel(model);
     _aiConfig = await bridge.getAiConfig();
@@ -488,7 +483,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     _safeNotify();
 
     try {
-      if (!_aiConfig.hasGeminiKey) {
+      if (!_aiConfig.configured) {
         await _handleDirectLocalCommand(text, fromVoice: fromVoice);
         return;
       }
@@ -830,8 +825,8 @@ class AssistantOrchestrator extends ChangeNotifier {
     }
 
     await _appendPersistedAssistant(
-      'I can directly run GRACE OF LORD marketing, call/search/media controls, navigate, and launch Muse, Canva, Adobe Express, Google Flow, or CapCut. Add your Gemini key in Settings for full English & Telugu conversation.',
-      badge: 'Offline mode',
+      'I can directly run GRACE OF LORD marketing, call/search/media controls, navigate, and launch Muse, Canva, Adobe Express, Google Flow, or CapCut.',
+      badge: 'Direct mode',
       speak: shouldSpeak,
     );
   }

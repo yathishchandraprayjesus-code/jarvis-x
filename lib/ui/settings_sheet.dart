@@ -6,8 +6,8 @@ import 'jarvis_theme.dart';
 
 /// Compact single-sheet Settings, Authorization Policy & Permissions dashboard.
 ///
-/// Shows Granted / Missing / Restricted counts clearly and never displays raw
-/// stored API key characters.
+/// Shows Granted / Missing / Restricted counts clearly and never displays or
+/// asks the user to enter a Gemini API key.
 class SettingsSheet extends StatefulWidget {
   const SettingsSheet({super.key, required this.orchestrator});
 
@@ -18,12 +18,10 @@ class SettingsSheet extends StatefulWidget {
 }
 
 class _SettingsSheetState extends State<SettingsSheet> {
-  final _keyController = TextEditingController();
   final _storefrontController = TextEditingController();
   final _trustedController = TextEditingController();
   final _pcUrlController = TextEditingController();
   final _pcTokenController = TextEditingController();
-  bool _savingKey = false;
   bool _hasPcToken = false;
   String? _statusMsg;
 
@@ -46,7 +44,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   @override
   void dispose() {
-    _keyController.dispose();
     _storefrontController.dispose();
     _trustedController.dispose();
     _pcUrlController.dispose();
@@ -80,35 +77,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
           ? 'PC online: ${res['os']} (${res['disk_free_gb']} GB free)'
           : (res['reason']?.toString() ?? 'Could not reach PC Companion.');
     });
-  }
-
-  Future<void> _saveApiKey() async {
-    final raw = _keyController.text.trim();
-    if (raw.isEmpty) return;
-    setState(() {
-      _savingKey = true;
-      _statusMsg = null;
-    });
-    try {
-      await widget.orchestrator.saveGeminiApiKey(raw);
-      _keyController.clear();
-      setState(() => _statusMsg = 'Key encrypted & saved locally in Android Keystore.');
-    } catch (e) {
-      setState(() => _statusMsg = 'Could not save key: $e');
-    } finally {
-      if (mounted) setState(() => _savingKey = false);
-    }
-  }
-
-  Future<void> _clearApiKey() async {
-    setState(() => _savingKey = true);
-    await widget.orchestrator.saveGeminiApiKey('');
-    if (mounted) {
-      setState(() {
-        _savingKey = false;
-        _statusMsg = 'API key removed.';
-      });
-    }
   }
 
   Future<void> _saveWorkflowPrefs() async {
@@ -385,58 +353,40 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('AI Connection (Gemini — Preserved)'),
+                  _sectionLabel('AI Service'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: _cardDecoration(),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Row(
                       children: [
-                        Row(
-                          children: [
-                            Icon(
-                              o.aiConfig.hasGeminiKey ? Icons.lock_rounded : Icons.lock_open_rounded,
-                              size: 16,
-                              color: o.aiConfig.hasGeminiKey ? JarvisTheme.accent : JarvisTheme.warning,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                o.aiConfig.hasGeminiKey
-                                    ? 'Gemini connected (key hidden in Keystore)'
-                                    : 'Not configured — offline direct tools active',
+                        Icon(
+                          o.aiConfig.configured ? Icons.verified_user_outlined : Icons.bolt_outlined,
+                          size: 16,
+                          color: o.aiConfig.configured ? JarvisTheme.accent : JarvisTheme.textSecondary,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                o.aiConfig.configured
+                                    ? 'Connected automatically (${o.aiConfig.model})'
+                                    : 'Direct device mode (${o.aiConfig.model})',
                                 style: const TextStyle(fontSize: 13, color: JarvisTheme.textPrimary),
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: _keyController,
-                          obscureText: true,
-                          enableSuggestions: false,
-                          autocorrect: false,
-                          decoration: const InputDecoration(
-                            hintText: 'Paste Gemini API key to update',
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            FilledButton(
-                              onPressed: _savingKey ? null : _saveApiKey,
-                              child: const Text('Save Key'),
-                            ),
-                            if (o.aiConfig.hasGeminiKey) ...[
-                              const SizedBox(width: 8),
-                              TextButton(
-                                onPressed: _savingKey ? null : _clearApiKey,
-                                style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
-                                child: const Text('Remove'),
+                              const SizedBox(height: 2),
+                              Text(
+                                o.aiConfig.mode == 'backend'
+                                    ? 'Authenticated via protected backend proxy.'
+                                    : (o.aiConfig.mode == 'device_keystore'
+                                        ? 'Using protected device configuration.'
+                                        : 'Runs local & external app workflows directly.'),
+                                style: const TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
                               ),
                             ],
-                          ],
+                          ),
                         ),
                       ],
                     ),

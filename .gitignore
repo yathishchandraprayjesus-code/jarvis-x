@@ -46,3 +46,11 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Local developer config, signing credentials & server secrets
+android/key.properties
+android/developer.properties
+*.jks
+*.keystore
+backend/.env
+

@@ -13,7 +13,7 @@ class FakeJarvisBridge implements JarvisBridge {
   final List<String> auditActions = [];
   final List<String> calls = [];
 
-  AiConfigStatus aiConfig = const AiConfigStatus(hasGeminiKey: false);
+  AiConfigStatus aiConfig = const AiConfigStatus(configured: false, mode: 'unconfigured');
   VoiceStatus voiceStatus = const VoiceStatus(micGranted: true, recognizerAvailable: true, ttsReady: true);
   ScreenVisionStatus visionStatus = const ScreenVisionStatus();
   List<PermissionItem> permissionsSnapshot = const [
@@ -350,14 +350,12 @@ class FakeJarvisBridge implements JarvisBridge {
   Future<AiConfigStatus> getAiConfig() async => aiConfig;
 
   @override
-  Future<AiConfigStatus> saveGeminiApiKey(String apiKey) async {
-    aiConfig = AiConfigStatus(hasGeminiKey: apiKey.trim().isNotEmpty, model: aiConfig.model);
-    return aiConfig;
-  }
-
-  @override
   Future<void> setGeminiModel(String model) async {
-    aiConfig = AiConfigStatus(hasGeminiKey: aiConfig.hasGeminiKey, model: model);
+    aiConfig = AiConfigStatus(
+      configured: aiConfig.configured,
+      mode: aiConfig.mode,
+      model: model,
+    );
   }
 
   @override

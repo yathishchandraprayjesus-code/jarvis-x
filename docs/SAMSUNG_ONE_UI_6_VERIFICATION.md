@@ -45,7 +45,7 @@ Because this rebuild was created and verified on a remote Linux VM without an at
 
 ## 7. Multitasking & Security
 - [ ] Run two independent tasks concurrently (e.g., product fetch + external workflow waiting) — verify Tasks sheet shows live progress, pause, resume, and cancel.
-- [ ] Confirm Settings **never** displays the stored Gemini API key characters (only `Connected (key hidden in Keystore)`).
+- [ ] Confirm Settings has **no** Gemini API-key input field and shows only read-only **AI Service** status (`Connected automatically (gemini-3.5-flash-lite)` or `Direct device mode`).
 
 ## 8. Phone-Native AI-to-AI, GRACE OF LORD & Voice Call Mode
 - [ ] Open Settings -> **Connected AI & Creative Apps**: verify discovered status for Muse, ChatGPT, Claude, Perplexity, Copilot, Gemini, Canva, CapCut, Adobe Express, and Google Flow matches apps actually installed.

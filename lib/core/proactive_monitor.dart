@@ -117,18 +117,6 @@ class ProactiveMonitor {
       }
     }
 
-    if (!aiConfig.hasGeminiKey) {
-      alerts.add(
-        const ProactiveAlert(
-          id: 'no_ai_key',
-          title: 'Offline direct-command mode',
-          detail: 'Add your Gemini key in Settings for full English & Telugu reasoning.',
-          suggestedFix: 'Settings -> AI Connection.',
-          severity: 'info',
-        ),
-      );
-    }
-
     return alerts;
   }
 }

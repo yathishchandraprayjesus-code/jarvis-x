@@ -86,7 +86,7 @@ void main() {
 
   group('Gemini multi-turn tool calling', () {
     test('Executes functionCall then returns final assistant response', () async {
-      bridge.aiConfig = const AiConfigStatus(hasGeminiKey: true);
+      bridge.aiConfig = const AiConfigStatus(configured: true, mode: 'backend');
       await orchestrator.refreshStatus();
 
       var turn = 0;
@@ -262,7 +262,7 @@ void main() {
     });
 
     test('Active Screen Vision attaches live frame automatically for non-trivial queries', () async {
-      bridge.aiConfig = const AiConfigStatus(hasGeminiKey: true);
+      bridge.aiConfig = const AiConfigStatus(configured: true, mode: 'backend');
       bridge.visionStatus = const ScreenVisionStatus(active: true, width: 720, height: 1600, detail: 'Active');
       await orchestrator.refreshStatus();
 
@@ -514,7 +514,7 @@ void main() {
       expect(ids, contains('perm_rebind_accessibility'));
       expect(ids, contains('telugu_tts'));
       expect(ids, contains('mon_mon_1'));
-      expect(ids, contains('no_ai_key'));
+      expect(ids, isNot(contains('no_ai_key')));
     });
   });
 

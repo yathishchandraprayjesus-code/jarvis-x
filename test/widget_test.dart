@@ -41,6 +41,18 @@ void main() {
     expect(find.text('Muse • Ready'), findsOneWidget);
 
     await tester.scrollUntilVisible(
+      find.text('Direct device mode (gemini-3.5-flash-lite)'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(find.text('AI Service'), findsOneWidget);
+    expect(find.text('Paste Gemini API key to update'), findsNothing);
+    expect(find.text('Save Key'), findsNothing);
+
+    await tester.scrollUntilVisible(
       find.text('Windows PC Companion'),
       200,
       scrollable: find.descendant(

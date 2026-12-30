@@ -90,7 +90,6 @@ abstract class JarvisBridge {
   });
 
   Future<AiConfigStatus> getAiConfig();
-  Future<AiConfigStatus> saveGeminiApiKey(String apiKey);
   Future<void> setGeminiModel(String model);
   Future<Map<String, dynamic>> aiGenerateWithTools({
     required String model,
@@ -469,19 +468,10 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   Future<AiConfigStatus> getAiConfig() async {
     final map = await _invokeMap('getAiConfig');
     return AiConfigStatus(
-      hasGeminiKey: map['has_gemini_key'] == true,
+      configured: map['configured'] == true,
+      mode: map['mode']?.toString() ?? 'unconfigured',
       model: map['model']?.toString() ?? 'gemini-3.5-flash-lite',
     );
-  }
-
-  @override
-  Future<AiConfigStatus> saveGeminiApiKey(String apiKey) async {
-    final map = await _invokeMap('saveGeminiApiKey', {'apiKey': apiKey});
-    final cfg = await getAiConfig();
-    if (map['ok'] != true) {
-      throw PlatformException(code: 'KEYSTORE_ERROR', message: 'Failed to store API key securely.');
-    }
-    return cfg;
   }
 
   @override
