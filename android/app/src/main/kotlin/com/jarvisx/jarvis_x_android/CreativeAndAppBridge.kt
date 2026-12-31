@@ -332,7 +332,11 @@ class CreativeAndAppBridge(private val context: Context) {
         )
     }
 
-    /** Unicode-aware contact search supporting English and Telugu display names. */
+    /**
+     * Unicode-aware contact search supporting English, Telugu, and family
+     * relationship aliases (Mom/Mother/Amma/అమ్మ, Dad/Father/Nanna/నాన్న, etc.)
+     * strictly against the real Android contacts database.
+     */
     fun resolveContacts(query: String): Map<String, Any?> {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) {
@@ -349,17 +353,20 @@ class CreativeAndAppBridge(private val context: Context) {
                 "reason" to "Contacts permission is needed to look up \"$cleaned\".",
             )
         }
+        val searchTerms = expandFamilyAliases(cleaned)
         val matches = mutableListOf<Map<String, String>>()
         val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
         )
-        val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-        val selectionArgs = arrayOf("%$cleaned%")
+        val seen = mutableSetOf<String>()
         runCatching {
-            appContext.contentResolver.query(uri, projection, selection, selectionArgs, null)?.use { c ->
-                val seen = mutableSetOf<String>()
+            val placeholders = searchTerms.joinToString(" OR ") {
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
+            }
+            val selectionArgs = searchTerms.map { "%$it%" }.toTypedArray()
+            appContext.contentResolver.query(uri, projection, placeholders, selectionArgs, null)?.use { c ->
                 while (c.moveToNext() && matches.size < 8) {
                     val name = c.getString(0)?.trim().orEmpty()
                     val num = c.getString(1)?.replace(Regex("[^0-9+]"), "").orEmpty()
@@ -376,7 +383,20 @@ class CreativeAndAppBridge(private val context: Context) {
             "ok" to true,
             "matches" to matches,
             "count" to matches.size,
+            "searched_aliases" to searchTerms,
         )
+    }
+
+    private fun expandFamilyAliases(query: String): List<String> {
+        val low = query.trim().lowercase(Locale.ROOT)
+        val groups = listOf(
+            listOf("mom", "mother", "amma", "mummy", "mum", "మా", "అమ్మ"),
+            listOf("dad", "father", "nanna", "appa", "papa", "నాన్న"),
+            listOf("bro", "brother", "anna", "thammudu", "అన్న", "తమ్ముడు"),
+            listOf("sis", "sister", "akka", "chelli", "అక్క", "చెల్లి"),
+        )
+        val matched = groups.firstOrNull { g -> g.any { it == low } }
+        return matched ?: listOf(query.trim())
     }
 
     fun executeWhatsAppWorkflow(

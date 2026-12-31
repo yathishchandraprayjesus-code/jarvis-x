@@ -605,6 +605,8 @@ class FakeJarvisBridge implements JarvisBridge {
     return {'ok': true, 'url': pcUrl, 'has_token': pcHasToken};
   }
 
+  Map<String, dynamic> Function(String action, Map<String, dynamic> args)? pcCommandHandler;
+
   @override
   Future<Map<String, dynamic>> pcCommand({
     required String action,
@@ -612,6 +614,8 @@ class FakeJarvisBridge implements JarvisBridge {
     String? urlOverride,
   }) async {
     calls.add('pc:$action');
+    final handler = pcCommandHandler;
+    if (handler != null) return handler(action, args);
     return Map<String, dynamic>.from(pcCommandResult);
   }
 

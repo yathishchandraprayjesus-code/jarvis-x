@@ -1189,4 +1189,119 @@ void main() {
       shortSup.dispose();
     });
   });
+
+  group('ChatGPT <-> Antigravity Collaboration & Family Short Commands', () {
+    test('Stops honestly when ChatGPT is unavailable or Antigravity result.md is pending', () async {
+      bridge.phoneAiHandler = (_, _) => {
+            'ok': false,
+            'status': 'AUTH_OR_CHECK_REQUIRED',
+            'reason': 'ChatGPT requires sign-in.',
+          };
+      final blocked = await orchestrator.collaboration.runCollaboration(
+        objective: 'Fix scheduler retry edge case',
+      );
+      expect(blocked.status, 'BLOCKED');
+      expect(blocked.cycles.first.antigravityStatus, 'SKIPPED');
+
+      bridge.phoneAiHandler = (_, _) => {
+            'ok': true,
+            'status': 'RESPONSE_CAPTURED',
+            'captured_response': 'Inspect ResourceScheduler.retryTask and add unit test.',
+          };
+      bridge.pcCommandHandler = (action, args) {
+        if (action == 'stage_antigravity_task') {
+          return {
+            'ok': true,
+            'status': 'STAGED_FOR_ANTIGRAVITY',
+            'prompt_path': 'antigravity_bridge/t1/prompt.md',
+          };
+        }
+        return {'ok': true, 'status': 'AWAITING_ANTIGRAVITY_RESULT', 'result': ''};
+      };
+      final awaiting = await orchestrator.collaboration.runCollaboration(
+        objective: 'Fix scheduler retry edge case',
+      );
+      expect(awaiting.status, 'AWAITING_ANTIGRAVITY_RESULT');
+      expect(awaiting.cycles.first.antigravityStagedPath, 'antigravity_bridge/t1/prompt.md');
+    });
+
+    test('Runs full 2-cycle ChatGPT -> Antigravity -> ChatGPT review loop until APPROVED', () async {
+      var chatCalls = 0;
+      bridge.phoneAiHandler = (appKey, prompt) {
+        chatCalls++;
+        if (chatCalls == 1) {
+          return {
+            'ok': true,
+            'status': 'RESPONSE_CAPTURED',
+            'captured_response': 'Step 1 prompt: add null check.',
+          };
+        }
+        if (chatCalls == 2) {
+          return {
+            'ok': true,
+            'status': 'RESPONSE_CAPTURED',
+            'captured_response': 'Bug found: missing edge-case test. Add test for empty input.',
+          };
+        }
+        if (chatCalls == 3) {
+          return {
+            'ok': true,
+            'status': 'RESPONSE_CAPTURED',
+            'captured_response': 'Step 2 prompt: add empty-input test.',
+          };
+        }
+        return {
+          'ok': true,
+          'status': 'RESPONSE_CAPTURED',
+          'captured_response': 'APPROVED — all tests and constraints verified.',
+        };
+      };
+      bridge.pcCommandHandler = (action, args) {
+        if (action == 'stage_antigravity_task') {
+          return {
+            'ok': true,
+            'status': 'STAGED_FOR_ANTIGRAVITY',
+            'prompt_path': 'antigravity_bridge/${args['task_id']}/prompt.md',
+          };
+        }
+        return {
+          'ok': true,
+          'status': 'RESULT_AVAILABLE',
+          'result': 'Applied edit; flutter test passed 43/43.',
+        };
+      };
+
+      final res = await orchestrator.tools.dispatch('run_chatgpt_antigravity_collab', {
+        'objective': 'Harden scheduler retry',
+        'max_cycles': 3,
+      });
+      expect(res.statusBadge, 'Collab approved');
+      expect((res.payload['cycles'] as List).length, 2);
+      expect(chatCalls, 4);
+    });
+
+    test('Family Mom/Amma commands and short operator replies route accurately', () async {
+      await orchestrator.submitUserMessage('Tell Mom I will be home in 5 minutes');
+      expect(bridge.calls.contains('resolveContacts:Mom'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Needs approval');
+
+      await orchestrator.submitUserMessage('అమ్మకు చెప్పు 5 నిమిషాల్లో వస్తాను');
+      expect(bridge.calls.contains('resolveContacts:అమ్మ'), isTrue);
+
+      await orchestrator.submitUserMessage('Ask ChatGPT');
+      expect(bridge.calls.any((c) => c.startsWith('phoneAi:chatgpt:')), isTrue);
+
+      await orchestrator.submitUserMessage('Give it to Antigravity');
+      expect(bridge.calls.contains('pc:stage_antigravity_task'), isTrue);
+
+      await orchestrator.submitUserMessage('Check everything');
+      expect(orchestrator.messages.last.statusBadge, 'Full check');
+
+      await orchestrator.submitUserMessage('Fix it');
+      expect(orchestrator.messages.last.statusBadge, isNotNull);
+
+      await orchestrator.submitUserMessage('Make it professional');
+      expect(orchestrator.promptEngine.observations.any((o) => o.value.contains('professional')), isTrue);
+    });
+  });
 }

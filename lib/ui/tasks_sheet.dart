@@ -159,6 +159,26 @@ class TasksSheet extends StatelessWidget {
                               ),
                             ),
                         ],
+                        if (orchestrator.collaboration.sessions.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          const Text(
+                            'ChatGPT ↔ Antigravity',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.accent,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          for (final s in orchestrator.collaboration.sessions.take(3))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                '• ${s.status} (${s.cycles.length}c): ${s.summary}',
+                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+                              ),
+                            ),
+                        ],
                       ],
                     ),
                   ),

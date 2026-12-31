@@ -7,6 +7,7 @@ import 'adaptive_prompt_engine.dart';
 import 'ai_supervisor.dart';
 import 'authorization_policy.dart';
 import 'business_workspace.dart';
+import 'collaboration_engine.dart';
 import 'delegation_engine.dart';
 import 'evolution_engine.dart';
 import 'models.dart';
@@ -18,10 +19,11 @@ import 'tool_registry.dart';
 /// Central Assistant Orchestrator (preserves AiHttpBridge.kt untouched).
 ///
 /// Unifies natural English/Telugu/Tenglish conversation, continuous Voice Call
-/// mode, phone-native AI-to-AI orchestration, GRACE OF LORD autonomous marketing
-/// delegation, AdaptivePromptEngine customization & preference learning,
-/// AiSupervisor multi-round critique/failover & 5m no-reply continuation,
-/// EvolutionEngine self-diagnosis/learning, proactive monitoring, and approvals.
+/// mode, phone-native AI-to-AI orchestration, ChatGPT <-> Antigravity
+/// collaboration, GRACE OF LORD autonomous marketing delegation,
+/// AdaptivePromptEngine customization & preference learning, AiSupervisor
+/// multi-round critique/failover & 5m no-reply continuation, EvolutionEngine
+/// self-diagnosis/learning, proactive monitoring, and approvals.
 class AssistantOrchestrator extends ChangeNotifier {
   AssistantOrchestrator({required this.bridge}) {
     scheduler = ResourceScheduler(bridge);
@@ -30,6 +32,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     business = BusinessWorkspace(bridge);
     evolution = EvolutionEngine(bridge);
     promptEngine = AdaptivePromptEngine(bridge);
+    collaboration = CollaborationEngine(bridge);
     supervisor = AiSupervisor(
       bridge: bridge,
       promptEngine: promptEngine,
@@ -52,6 +55,7 @@ class AssistantOrchestrator extends ChangeNotifier {
       evolution: evolution,
       promptEngine: promptEngine,
       supervisor: supervisor,
+      collaboration: collaboration,
     );
     scheduler.addListener(_safeNotify);
     delegation.addListener(_safeNotify);
@@ -59,6 +63,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     evolution.addListener(_safeNotify);
     promptEngine.addListener(_safeNotify);
     supervisor.addListener(_safeNotify);
+    collaboration.addListener(_safeNotify);
     _registerRecoveryHandlers();
   }
 
@@ -111,6 +116,7 @@ class AssistantOrchestrator extends ChangeNotifier {
   late final EvolutionEngine evolution;
   late final AdaptivePromptEngine promptEngine;
   late final AiSupervisor supervisor;
+  late final CollaborationEngine collaboration;
   late final JarvisToolRegistry tools;
 
   StreamSubscription<Map<String, dynamic>>? _eventSub;
@@ -178,7 +184,7 @@ class AssistantOrchestrator extends ChangeNotifier {
           id: 'welcome',
           role: 'assistant',
           content:
-              'Hi, I\'m JARVIS X. Give me one short goal in English or Telugu — like "Start a campaign", "Check orders", "Find customers", or "What\'s happening?".',
+              'Hi, I\'m JARVIS X. Tell me what you\'d like done in English or Telugu — I can handle the campaign, check everything, ask ChatGPT, stage work for Antigravity, or message Mom safely.',
           createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
       );
@@ -200,6 +206,7 @@ class AssistantOrchestrator extends ChangeNotifier {
       evolution.load(),
       promptEngine.load(),
       supervisor.load(),
+      collaboration.load(),
     ]);
     _permissions = results[0] as List<PermissionItem>;
     _voice = results[1] as VoiceStatus;
@@ -697,6 +704,141 @@ class AssistantOrchestrator extends ChangeNotifier {
       return;
     }
 
+    // --- Collaboration, Family & Conversational Short Commands ---
+    if (lower == 'handle the campaign' || lower == 'handle campaign' || lower == 'run the campaign') {
+      final res = await tools.dispatch('run_grace_of_lord_marketing', {
+        'objective': 'Handle the complete zero-budget GRACE OF LORD USA/UK campaign (audit, prompt refinement, Muse supervision, designs, video brief, and order check)',
+        'include_video': true,
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Campaign workflow started.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'fix it' || lower == 'fix this') {
+      final diag = await tools.dispatch('run_self_diagnosis', {});
+      final failedTask = scheduler.tasks.where((t) => t.status == TaskStatus.failed && scheduler.canRetryTask(t)).firstOrNull;
+      if (failedTask != null) {
+        await scheduler.resumeTask(failedTask.id);
+        await _appendPersistedAssistant(
+          'I\'m on it — retried "${failedTask.title}" and ran self-diagnosis (${(diag.payload['proposals'] as List?)?.length ?? 0} proposal(s)).',
+          badge: 'Retried task',
+          speak: shouldSpeak,
+        );
+        return;
+      }
+      final latestWf = delegation.workflows.firstOrNull;
+      if (latestWf != null && latestWf.stage != DelegationStage.completed) {
+        final cont = await tools.dispatch('continue_latest_workflow', {});
+        await _appendPersistedAssistant(
+          cont.payload['reason']?.toString() ?? 'Checked latest workflow.',
+          badge: cont.statusBadge,
+          speak: shouldSpeak,
+        );
+        return;
+      }
+      await _appendPersistedAssistant(
+        'Nothing looks stuck right now — self-diagnosis found ${(diag.payload['proposals'] as List?)?.length ?? 0} proposal(s).',
+        badge: 'Diagnosis done',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'make it professional' || lower.startsWith('make it more professional')) {
+      final res = await tools.dispatch('improve_latest_workflow', {
+        'feedback': 'Make tone, structure, typography, and creative quality more professional, refined, and cohesive.',
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Refined latest workflow to be more professional.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'ask chatgpt' || lower.startsWith('ask chatgpt ')) {
+      final customQ = text.replaceFirst(RegExp(r'^ask chatgpt[: ]*', caseSensitive: false), '').trim();
+      final objective = customQ.isNotEmpty
+          ? customQ
+          : (delegation.workflows.firstOrNull?.objective.isNotEmpty == true
+              ? delegation.workflows.first.objective
+              : 'Review my active GRACE OF LORD campaign and suggest the single highest-impact improvement.');
+      final res = await tools.dispatch('ask_chatgpt_review', {'prompt': objective});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Checked ChatGPT.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'give it to antigravity' || lower == 'send to antigravity') {
+      final latestCollab = collaboration.latestSession;
+      final promptToStage = latestCollab?.latestApprovedPrompt.isNotEmpty == true
+          ? latestCollab!.latestApprovedPrompt
+          : (delegation.workflows.firstOrNull?.objective.isNotEmpty == true
+              ? delegation.workflows.first.objective
+              : text);
+      final res = await tools.dispatch('stage_antigravity_task', {
+        'prompt': promptToStage,
+        'objective': latestCollab?.objective ?? 'Execute latest approved task in Antigravity',
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Prepared Antigravity PC handoff.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'check everything' || lower == 'full check') {
+      final briefing = await _buildLiveBriefing();
+      final diag = await tools.dispatch('run_self_diagnosis', {});
+      final sup = await tools.dispatch('get_supervisor_report', {});
+      final props = (diag.payload['proposals'] as List?)?.length ?? 0;
+      final pc = await bridge.pcCommand(action: 'system_status');
+      final pcNote = pc['ok'] == true ? 'PC online' : 'PC offline/unconfigured';
+      await _appendPersistedAssistant(
+        '$briefing Permissions: $grantedPermissionCount granted, $missingPermissionCount missing, $restrictedPermissionCount restricted. $pcNote. $props diagnostic proposal(s). ${sup.payload['reason']}',
+        badge: 'Full check',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    final tellFamilyMatch = RegExp(
+      r'^(?:tell|message|msg|text)\s+(mom|mother|amma|dad|father|nanna|appa|brother|anna|sister|akka)(?:\s+(?:that\s+)?(.+))?$',
+      caseSensitive: false,
+    ).firstMatch(text);
+    final teluguMomMatch = RegExp(r'^అమ్మకు(?:\s+చెప్పు|\s+మెసేజ్)?\s*(.*)$').firstMatch(text);
+    if (tellFamilyMatch != null || teluguMomMatch != null) {
+      final targetName = tellFamilyMatch != null ? tellFamilyMatch.group(1)!.trim() : 'అమ్మ';
+      final body = (tellFamilyMatch != null ? tellFamilyMatch.group(2) : teluguMomMatch?.group(1))?.trim() ?? '';
+      if (body.isEmpty) {
+        await _appendPersistedAssistant(
+          'Sure — what would you like me to tell $targetName?',
+          badge: 'Message needed',
+          speak: shouldSpeak,
+        );
+        return;
+      }
+      final res = await tools.dispatch('send_whatsapp_message', {
+        'contact_name': targetName,
+        'message': body,
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Prepared WhatsApp message for $targetName.',
+        badge: res.statusBadge,
+        approval: res.approval,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
     // --- Autonomous Operator Short Commands ---
     if (lower.startsWith('start a campaign') ||
         lower.startsWith('start campaign') ||
@@ -1179,21 +1321,18 @@ class AssistantOrchestrator extends ChangeNotifier {
         ? storefrontUrl.trim()
         : BusinessWorkspace.defaultStorefrontUrl;
     return '''
-You are JARVIS X, an autonomous Android phone operator and GRACE OF LORD business operations agent with a calm Muse-inspired tone. You are software, not human, and never claim emotions or consciousness.
-Language rules:
-- Understand English, Telugu Unicode (తెలుగు), and Tenglish (Romanized Telugu) seamlessly.
-- Reply briefly (1-3 clear sentences) in the same language style the user used.
-Autonomous operator & adaptive prompt rules:
-- Understand short commands in full context: "Start a campaign", "Do everything", "Continue", "Make it better", "Use Muse", "Create pictures", "Create videos", "Check orders", "Find customers", "Fix everything", "Call me", "What's happening?".
-- NEVER forward raw short commands unchanged to external AI/creative apps — ALWAYS customize prompts for the target tool, real product details, USA/UK audience, and STRICT ZERO BUDGET (organic only, no paid ads/credits/subscriptions).
-- Plan and execute ALL achievable steps end-to-end instead of stopping after launching an app.
-- For "Start a campaign" / "Do everything" / "Find customers", call `run_grace_of_lord_marketing`.
+You are JARVIS X, an autonomous Android/PC controller and GRACE OF LORD business operations assistant. You are helpful software — never pretend to be human or claim real human feelings.
+Personality & tone:
+- Warm, calm, respectful, patient, and encouraging in English, Telugu Unicode (తెలుగు), or Tenglish — matching the user's style.
+- Simplify explanations whenever the user sounds confused; celebrate real completed milestones warmly without exaggeration; communicate blockers calmly with the clearest next step.
+Autonomous operator & collaboration rules:
+- Understand short commands in full context: "Fix it", "Continue", "Make it professional", "Ask ChatGPT", "Give it to Antigravity", "Check everything", "Use Muse", "Tell Mom ...", "Handle the campaign", "Check orders", "Call me".
+- For ChatGPT <-> Antigravity development collaboration, use `run_chatgpt_antigravity_collab` (honest file staging on paired Windows PC Companion — never invent replies from either app).
+- For family contacts (Mom/Mother/Amma/అమ్మ, Dad/Father/Nanna/నాన్న), rely strictly on real Android contact resolution and destination verification — never invent numbers.
+- NEVER forward raw short commands unchanged to external AI/creative apps — customize prompts for the target tool, real product details, USA/UK audience, and STRICT ZERO BUDGET.
 - For "Check orders", call `check_fourthwall_orders` (never invent orders, visitors, sales, or revenue).
-- For "Continue", call `continue_latest_workflow`; for "Make it better", call `improve_latest_workflow`.
-- When asked to talk to another AI app on this phone (Muse, ChatGPT, Claude, Perplexity, Copilot, Gemini app), use `send_prompt_to_ai_app` (real Accessibility interaction, never fabricate replies!).
-- For Canva, Adobe Express, Google Flow, or CapCut requests, ALWAYS use its matching external tool and real product photo/data — NEVER substitute an internal generator.
-- Never access bank accounts, spend money, make payments, change security settings, or send deceptive/bulk messages.
-- Execute routine actions immediately without asking "should I proceed?". Only pause when a tool returns `AWAITING_USER_APPROVAL` or genuine sign-in/OS permission is required.
+- Never access bank accounts, spend money, run paid ads/credits, change security settings, or send deceptive/bulk messages.
+- Execute routine actions immediately; pause only for real approvals, sign-in walls, or missing OS permissions.
 Live state:
 - Screen Vision active: ${_vision.active}
 - Installed AI/creative apps: ${installedList.isEmpty ? 'none detected yet' : installedList}
@@ -1281,12 +1420,14 @@ ${supervisor.toPromptContext()}
     evolution.removeListener(_safeNotify);
     promptEngine.removeListener(_safeNotify);
     supervisor.removeListener(_safeNotify);
+    collaboration.removeListener(_safeNotify);
     scheduler.dispose();
     delegation.dispose();
     business.dispose();
     evolution.dispose();
     promptEngine.dispose();
     supervisor.dispose();
+    collaboration.dispose();
     super.dispose();
   }
 }

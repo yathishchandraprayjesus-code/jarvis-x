@@ -5,6 +5,7 @@ import 'adaptive_prompt_engine.dart';
 import 'ai_supervisor.dart';
 import 'authorization_policy.dart';
 import 'business_workspace.dart';
+import 'collaboration_engine.dart';
 import 'delegation_engine.dart';
 import 'evolution_engine.dart';
 import 'models.dart';
@@ -44,6 +45,7 @@ class JarvisToolRegistry {
     this.evolution,
     this.promptEngine,
     this.supervisor,
+    this.collaboration,
   });
 
   final JarvisBridge bridge;
@@ -56,6 +58,7 @@ class JarvisToolRegistry {
   final EvolutionEngine? evolution;
   final AdaptivePromptEngine? promptEngine;
   final AiSupervisor? supervisor;
+  final CollaborationEngine? collaboration;
 
   String declarationsJson() => jsonEncode(_declarations);
 
@@ -555,6 +558,44 @@ class JarvisToolRegistry {
       'description':
           'Return active supervision transcripts, blockers, and assumptions recorded under the 5-minute no-reply continuation policy.',
       'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'run_chatgpt_antigravity_collab',
+      'description':
+          'Run the honest 5-step ChatGPT <-> Google Antigravity collaboration loop: real ChatGPT guidance -> stage prompt on paired PC Companion -> read actual result.md -> return evidence to ChatGPT for review.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'objective': {'type': 'STRING'},
+          'project_context': {'type': 'STRING'},
+          'errors_or_logs': {'type': 'STRING'},
+          'max_cycles': {'type': 'INTEGER'},
+        },
+        'required': ['objective'],
+      },
+    },
+    {
+      'name': 'ask_chatgpt_review',
+      'description': 'Ask the installed ChatGPT Android app for analysis, prompt engineering, or independent review.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'prompt': {'type': 'STRING'},
+        },
+        'required': ['prompt'],
+      },
+    },
+    {
+      'name': 'stage_antigravity_task',
+      'description': 'Stage a ChatGPT-approved implementation prompt into the paired Windows PC Companion workspace for Google Antigravity.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'prompt': {'type': 'STRING'},
+          'objective': {'type': 'STRING'},
+        },
+        'required': ['prompt'],
+      },
     },
   ];
 
@@ -1358,6 +1399,66 @@ class JarvisToolRegistry {
                     '${(report['auto_continued_assumptions'] as List).length} auto-continued assumption(s).',
           },
           statusBadge: 'Supervisor report',
+        );
+
+      case 'run_chatgpt_antigravity_collab':
+        if (collaboration == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'CollaborationEngine unavailable.'},
+          );
+        }
+        final session = await collaboration!.runCollaboration(
+          objective: args['objective']?.toString() ?? '',
+          projectContext: args['project_context']?.toString() ?? '',
+          errorsOrLogs: args['errors_or_logs']?.toString() ?? '',
+          maxCycles: ((args['max_cycles'] as num?)?.toInt() ?? 3).clamp(1, 3),
+        );
+        return ToolDispatchResult(
+          payload: {
+            'ok': session.status == 'APPROVED' ||
+                session.status == 'AWAITING_ANTIGRAVITY_RESULT',
+            ...session.toJson(),
+            'reason': session.summary,
+          },
+          statusBadge: switch (session.status) {
+            'APPROVED' => 'Collab approved',
+            'AWAITING_ANTIGRAVITY_RESULT' => 'Staged for PC',
+            'BLOCKED' => 'Collab blocked',
+            _ => 'Collab partial',
+          },
+        );
+
+      case 'ask_chatgpt_review':
+        final promptText = args['prompt']?.toString() ?? '';
+        final res = await bridge.sendPromptToPhoneAiApp(
+          appKey: 'chatgpt',
+          prompt: promptText,
+          timeoutMs: 28_000,
+          allowWebFallback: false,
+        );
+        final status = res['status']?.toString() ?? '';
+        return ToolDispatchResult(
+          payload: res,
+          statusBadge: status == 'RESPONSE_CAPTURED'
+              ? 'ChatGPT replied'
+              : (status == 'AUTH_OR_CHECK_REQUIRED'
+                  ? 'Sign-in required'
+                  : 'ChatGPT unavailable'),
+        );
+
+      case 'stage_antigravity_task':
+        if (collaboration == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'CollaborationEngine unavailable.'},
+          );
+        }
+        final stageRes = await collaboration!.stageLatestForAntigravity(
+          prompt: args['prompt']?.toString() ?? '',
+          objective: args['objective']?.toString() ?? 'Execute approved task in Antigravity',
+        );
+        return ToolDispatchResult(
+          payload: stageRes,
+          statusBadge: stageRes['ok'] == true ? 'Staged for PC' : 'PC unavailable',
         );
 
       default:

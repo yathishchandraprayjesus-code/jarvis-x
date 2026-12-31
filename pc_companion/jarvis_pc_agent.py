@@ -77,6 +77,8 @@ def discover_capabilities() -> dict[str, Any]:
             "write_text_file",
             "summarize_document",
             "run_workflow",
+            "stage_antigravity_task",
+            "read_antigravity_result",
         ],
         "allowed_apps": sorted(ALLOWED_APPS),
         "ui_automation_available": has_pywinauto,
@@ -225,6 +227,83 @@ def execute_command(action: str, args: dict[str, Any]) -> dict[str, Any]:
             "completed_steps": ok_count,
             "total_steps": len(steps),
             "results": results,
+        }
+    if action == "stage_antigravity_task":
+        raw_id = str(args.get("task_id", "")).strip()
+        safe_id = "".join(ch for ch in raw_id if ch.isalnum() or ch in ("_", "-"))[:64]
+        if not safe_id:
+            return {"ok": False, "reason": "task_id is required (alphanumeric, _ or -)."}
+        prompt = str(args.get("prompt", "")).strip()
+        if not prompt:
+            return {"ok": False, "reason": "prompt is required."}
+        objective = str(args.get("objective", "")).strip()
+        context = str(args.get("context", "")).strip()
+        try:
+            task_dir = _safe_workspace_path(f"antigravity_bridge/{safe_id}")
+        except ValueError as err:
+            return {"ok": False, "reason": str(err)}
+        task_dir.mkdir(parents=True, exist_ok=True)
+        prompt_file = task_dir / "prompt.md"
+        meta_file = task_dir / "meta.json"
+        body = (
+            f"# Task: {objective or safe_id}\n\n"
+            f"{f'## Context\n{context}\n\n' if context else ''}"
+            f"## ChatGPT-Approved Implementation Prompt\n{prompt}\n"
+        )
+        encoded = body.encode("utf-8")
+        if len(encoded) > MAX_WRITE_BYTES:
+            return {"ok": False, "reason": f"Prompt exceeds {MAX_WRITE_BYTES} bytes limit."}
+        prompt_file.write_bytes(encoded)
+        meta_file.write_text(
+            json.dumps(
+                {
+                    "task_id": safe_id,
+                    "objective": objective,
+                    "status": "STAGED_FOR_ANTIGRAVITY",
+                    "prompt_path": str(prompt_file),
+                    "result_path": str(task_dir / "result.md"),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        return {
+            "ok": True,
+            "status": "STAGED_FOR_ANTIGRAVITY",
+            "task_id": safe_id,
+            "prompt_path": f"antigravity_bridge/{safe_id}/prompt.md",
+            "expected_result_path": f"antigravity_bridge/{safe_id}/result.md",
+            "reason": (
+                f"Staged approved prompt at antigravity_bridge/{safe_id}/prompt.md. "
+                "Execute in Google Antigravity on Windows and write actual output/diff/logs to result.md "
+                "before requesting ChatGPT review."
+            ),
+        }
+    if action == "read_antigravity_result":
+        raw_id = str(args.get("task_id", "")).strip()
+        safe_id = "".join(ch for ch in raw_id if ch.isalnum() or ch in ("_", "-"))[:64]
+        if not safe_id:
+            return {"ok": False, "reason": "task_id is required."}
+        try:
+            result_file = _safe_workspace_path(f"antigravity_bridge/{safe_id}/result.md")
+        except ValueError as err:
+            return {"ok": False, "reason": str(err)}
+        if not result_file.exists() or not result_file.is_file():
+            return {
+                "ok": True,
+                "status": "AWAITING_ANTIGRAVITY_RESULT",
+                "task_id": safe_id,
+                "result": "",
+                "reason": f"No result.md written yet at antigravity_bridge/{safe_id}/result.md.",
+            }
+        data = result_file.read_bytes()[:MAX_READ_BYTES]
+        text = data.decode("utf-8", errors="replace").strip()
+        return {
+            "ok": True,
+            "status": "RESULT_AVAILABLE" if text else "AWAITING_ANTIGRAVITY_RESULT",
+            "task_id": safe_id,
+            "truncated": result_file.stat().st_size > MAX_READ_BYTES,
+            "result": text,
         }
     if action == "evolution_check_guard":
         paths = args.get("paths", [])
