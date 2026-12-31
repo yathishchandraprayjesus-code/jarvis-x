@@ -135,8 +135,20 @@ class PermissionStateMachine(private val context: Context) {
             context.contentResolver,
             "enabled_notification_listeners",
         ) ?: return STATE_DISABLED
-        val expected = ComponentName(context, JarvisNotificationService::class.java).flattenToString()
-        return if (listeners.contains(expected, ignoreCase = true)) STATE_GRANTED else STATE_DISABLED
+        val cn = ComponentName(context, JarvisNotificationService::class.java)
+        val expectedFull = cn.flattenToString()
+        val expectedShort = cn.flattenToShortString()
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(listeners)
+        while (splitter.hasNext()) {
+            val entry = splitter.next()
+            if (entry.equals(expectedFull, ignoreCase = true) ||
+                entry.equals(expectedShort, ignoreCase = true)
+            ) {
+                return STATE_GRANTED
+            }
+        }
+        return STATE_DISABLED
     }
 
     fun batteryUnrestricted(): Boolean {
@@ -160,6 +172,7 @@ class PermissionStateMachine(private val context: Context) {
         val a11yState = accessibilityState()
         val mediaState = mediaAccessState(activity)
         val contactsState = runtimeState(activity, Manifest.permission.READ_CONTACTS)
+        val cameraState = runtimeState(activity, Manifest.permission.CAMERA)
         val notifListenerState = notificationListenerState()
         val batteryState = if (batteryUnrestricted()) STATE_GRANTED else STATE_OPTIMIZED
         val screenState = if (JarvisScreenCaptureService.isActive()) {
@@ -225,6 +238,13 @@ class PermissionStateMachine(private val context: Context) {
                 "Looks up English and Telugu contact names for WhatsApp workflows.",
                 contactsState,
                 "App Info -> Permissions -> Contacts",
+            ),
+            entry(
+                "camera",
+                "Camera",
+                "Optional: available for future explicit camera workflows.",
+                cameraState,
+                "App Info -> Permissions -> Camera",
             ),
             entry(
                 "notifications",

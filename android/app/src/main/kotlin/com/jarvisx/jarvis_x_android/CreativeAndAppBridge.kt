@@ -60,13 +60,20 @@ class CreativeAndAppBridge(private val context: Context) {
 
     fun discoverInstalledApps(): Map<String, Boolean> {
         val installed = mapOf(
+            "dialer" to (findInstalledPackage("dialer") != null || canResolveIntent(Intent(Intent.ACTION_DIAL))),
+            "contacts" to (findInstalledPackage("contacts") != null),
+            "camera" to (findInstalledPackage("camera") != null || canResolveIntent(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))),
+            "gallery" to (findInstalledPackage("gallery") != null),
             "whatsapp" to isPackageInstalled("com.whatsapp"),
             "whatsapp_business" to isPackageInstalled("com.whatsapp.w4b"),
             "canva" to (findInstalledPackage("canva") != null),
             "capcut" to (findInstalledPackage("capcut") != null),
             "adobe_express" to (findInstalledPackage("adobe express") != null || isPackageInstalled("com.adobe.spark.post")),
+            "gemini_app" to (findInstalledPackage("gemini") != null),
             "chrome" to isPackageInstalled("com.android.chrome"),
             "youtube" to isPackageInstalled("com.google.android.youtube"),
+            "youtube_music" to isPackageInstalled("com.google.android.apps.youtube.music"),
+            "spotify" to isPackageInstalled("com.spotify.music"),
             "instagram" to isPackageInstalled("com.instagram.android"),
             "gmail" to isPackageInstalled("com.google.android.gm"),
             "muse_app" to (findMuseApp() != null),
@@ -75,6 +82,9 @@ class CreativeAndAppBridge(private val context: Context) {
         )
         return installed
     }
+
+    private fun canResolveIntent(intent: Intent): Boolean =
+        intent.resolveActivity(appContext.packageManager) != null
 
     private fun findMuseApp(): Pair<String, String>? {
         val candidates = listLauncherApps().filter { (label, pkg, _) ->
@@ -142,6 +152,22 @@ class CreativeAndAppBridge(private val context: Context) {
     private fun findInstalledPackage(query: String): String? {
         val key = query.trim().lowercase(Locale.ROOT)
         val known = when {
+            key == "dialer" || key == "phone" || key == "call" || key.contains("dialer") || key.contains("డయలర్") || key.contains("ఫోన్") ->
+                listOf("com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer")
+            key.contains("contact") || key.contains("కాంటాక్ట్") ->
+                listOf("com.samsung.android.app.contacts", "com.google.android.contacts", "com.android.contacts")
+            key.contains("message") || key == "sms" || key.contains("మెసేజ్") ->
+                listOf("com.samsung.android.messaging", "com.google.android.apps.messaging")
+            key.contains("camera") || key.contains("కెమెరా") ->
+                listOf("com.sec.android.app.camera", "com.android.camera2", "com.google.android.GoogleCamera")
+            key.contains("gallery") || key.contains("photo") || key.contains("గ్యాలరీ") ->
+                listOf("com.sec.android.gallery3d", "com.google.android.apps.photos")
+            key.contains("calculator") || key == "calc" ->
+                listOf("com.sec.android.app.popupcalculator", "com.google.android.calculator")
+            key.contains("clock") || key.contains("alarm") ->
+                listOf("com.sec.android.app.clockpackage", "com.google.android.deskclock")
+            key.contains("my files") || key == "files" || key.contains("file manager") ->
+                listOf("com.sec.android.app.myfiles", "com.google.android.apps.nbu.files")
             key.contains("whatsapp business") -> listOf("com.whatsapp.w4b")
             key.contains("whatsapp") || key.contains("వాట్సాప్") -> listOf("com.whatsapp", "com.whatsapp.w4b")
             key.contains("canva") || key.contains("కాన్వా") -> listOf("com.canva.editor")
@@ -152,7 +178,9 @@ class CreativeAndAppBridge(private val context: Context) {
             key.contains("perplexity") -> listOf("ai.perplexity.app.android")
             key.contains("copilot") -> listOf("com.microsoft.copilot")
             key.contains("gemini") -> listOf("com.google.android.apps.bard")
-            key.contains("chrome") || key.contains("క్రోమ్") -> listOf("com.android.chrome")
+            key.contains("youtube music") || key.contains("yt music") -> listOf("com.google.android.apps.youtube.music")
+            key.contains("spotify") -> listOf("com.spotify.music")
+            key.contains("chrome") || key.contains("browser") || key.contains("క్రోమ్") -> listOf("com.android.chrome")
             key.contains("youtube") || key.contains("యూట్యూబ్") -> listOf("com.google.android.youtube")
             key.contains("instagram") || key.contains("ఇన్‌స్టా") -> listOf("com.instagram.android")
             key.contains("gmail") || key.contains("mail") -> listOf("com.google.android.gm")
@@ -188,32 +216,65 @@ class CreativeAndAppBridge(private val context: Context) {
         true
     }.getOrDefault(false)
 
+    private fun systemFallbackIntent(rawLower: String): Intent? = when {
+        rawLower == "dialer" || rawLower == "phone" || rawLower == "call" ||
+            rawLower.contains("dialer") || rawLower.contains("డయలర్") || rawLower.contains("ఫోన్") ->
+            Intent(Intent.ACTION_DIAL)
+        rawLower.contains("contact") || rawLower.contains("కాంటాక్ట్") ->
+            Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
+        rawLower.contains("camera") || rawLower.contains("కెమెరా") ->
+            Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+        rawLower.contains("message") || rawLower == "sms" || rawLower.contains("మెసేజ్") ->
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
+        rawLower.contains("gallery") || rawLower.contains("photo") || rawLower.contains("గ్యాలరీ") ->
+            Intent(Intent.ACTION_VIEW).setType("image/*")
+        rawLower.contains("calculator") || rawLower == "calc" ->
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALCULATOR)
+        rawLower.contains("browser") || rawLower.contains("chrome") ->
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
+        rawLower.contains("settings") || rawLower.contains("సెట్టింగ్") ->
+            Intent(android.provider.Settings.ACTION_SETTINGS)
+        else -> null
+    }
+
     fun openApp(appNameOrPackage: String): Map<String, Any?> {
         val raw = appNameOrPackage.trim()
-        if (raw.lowercase(Locale.ROOT).contains("muse") || raw.contains("మ్యూజ్")) {
+        val low = raw.lowercase(Locale.ROOT)
+        if (low.contains("muse") || raw.contains("మ్యూజ్")) {
             return launchMuseWorkflow(null)
         }
         val pkg = findInstalledPackage(raw)
-        if (pkg.isNullOrEmpty()) {
-            return mapOf(
-                "ok" to false,
-                "status" to "APP_NOT_INSTALLED",
-                "reason" to "App '$appNameOrPackage' is not installed on this device.",
-            )
+        if (!pkg.isNullOrEmpty()) {
+            val launch = appContext.packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val opened = runCatching { appContext.startActivity(launch); true }.getOrDefault(false)
+                if (opened) {
+                    return mapOf(
+                        "ok" to true,
+                        "status" to "LAUNCHED_AWAITING_ACTION",
+                        "package" to pkg,
+                        "reason" to "Opened $appNameOrPackage ($pkg).",
+                    )
+                }
+            }
         }
-        val launch = appContext.packageManager.getLaunchIntentForPackage(pkg)
-            ?: return mapOf(
-                "ok" to false,
-                "status" to "LAUNCH_FAILED",
-                "reason" to "No launchable screen found for '$appNameOrPackage'.",
-            )
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        appContext.startActivity(launch)
+        // Fallback to standard Android system intents (prevents false "App missing" for Phone/Dialer/Camera/etc.).
+        val fallback = systemFallbackIntent(low)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (fallback != null && canResolveIntent(fallback)) {
+            val opened = runCatching { appContext.startActivity(fallback); true }.getOrDefault(false)
+            if (opened) {
+                return mapOf(
+                    "ok" to true,
+                    "status" to "LAUNCHED_VIA_SYSTEM_INTENT",
+                    "reason" to "Opened $appNameOrPackage using Android system intent.",
+                )
+            }
+        }
         return mapOf(
-            "ok" to true,
-            "status" to "LAUNCHED_AWAITING_ACTION",
-            "package" to pkg,
-            "reason" to "Opened $appNameOrPackage ($pkg).",
+            "ok" to false,
+            "status" to "APP_NOT_INSTALLED",
+            "reason" to "App '$appNameOrPackage' is not installed on this device.",
         )
     }
 
@@ -238,14 +299,18 @@ class CreativeAndAppBridge(private val context: Context) {
         if (q.isEmpty()) return mapOf("ok" to false, "reason" to "Media query is empty.")
         val ytUrl = "https://www.youtube.com/results?search_query=${URLEncoder.encode(q, "UTF-8")}"
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ytUrl)).apply {
-            if (isPackageInstalled("com.google.android.youtube")) setPackage("com.google.android.youtube")
+            if (isPackageInstalled("com.google.android.youtube")) {
+                setPackage("com.google.android.youtube")
+            } else if (isPackageInstalled("com.android.chrome")) {
+                setPackage("com.android.chrome")
+            }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val ok = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
         return mapOf(
             "ok" to ok,
             "status" to if (ok) "MEDIA_SEARCH_OPENED" else "LAUNCH_FAILED",
-            "reason" to if (ok) "Opened YouTube search for \"$q\"." else "Could not open media app.",
+            "reason" to if (ok) "Opened media search for \"$q\"." else "Could not open media app.",
         )
     }
 
@@ -303,8 +368,13 @@ class CreativeAndAppBridge(private val context: Context) {
         autoSendAuthorized: Boolean,
     ): Map<String, Any?> {
         val body = messageBody.trim()
-        val digitsOnly = phoneNumber.filter { it.isDigit() }
-        if (digitsOnly.length < 7 || body.isEmpty()) {
+        val rawDigits = phoneNumber.filter { it.isDigit() }
+        val normalizedPhone = if (rawDigits.length == 10 && rawDigits[0] in '6'..'9') {
+            "91$rawDigits"
+        } else {
+            rawDigits
+        }
+        if (normalizedPhone.length < 7 || body.isEmpty()) {
             return mapOf(
                 "ok" to false,
                 "status" to "INVALID_INPUT",
@@ -322,7 +392,7 @@ class CreativeAndAppBridge(private val context: Context) {
         }
 
         val encoded = URLEncoder.encode(body, "UTF-8")
-        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$digitsOnly&text=$encoded")
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$normalizedPhone&text=$encoded")
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage(waPkg)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -359,17 +429,24 @@ class CreativeAndAppBridge(private val context: Context) {
 
         // Wait for WhatsApp chat to settle (retry up to 3 times on slower launches).
         var headerMatch = false
-        val expectedToken = contactName.trim().lowercase(Locale.ROOT)
+        val expectedFull = contactName.trim().lowercase(Locale.ROOT)
+        val expectedTokens = expectedFull
+            .split(Regex("\\s+"))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
         for (attempt in 0..2) {
             Thread.sleep(if (attempt == 0) 1100L else 600L)
             val inspection = JarvisAccessibilityService.inspectScreen()
             if (inspection["ok"] != true) continue
             @Suppress("UNCHECKED_CAST")
             val elements = inspection["elements"] as? List<Map<String, Any?>> ?: emptyList()
-            headerMatch = expectedToken.isNotEmpty() && elements.any { el ->
+            headerMatch = expectedFull.isNotEmpty() && elements.any { el ->
                 val txt = (el["text"] as? String).orEmpty().lowercase(Locale.ROOT)
                 val desc = (el["content_desc"] as? String).orEmpty().lowercase(Locale.ROOT)
-                txt.contains(expectedToken) || desc.contains(expectedToken)
+                val matchesFull = txt.contains(expectedFull) || desc.contains(expectedFull)
+                val matchesTokens = expectedTokens.isNotEmpty() &&
+                    expectedTokens.all { tok -> txt.contains(tok) || desc.contains(tok) }
+                matchesFull || matchesTokens
             }
             if (headerMatch) break
         }
@@ -382,11 +459,14 @@ class CreativeAndAppBridge(private val context: Context) {
             )
         }
 
-        // If intent prefill didn't populate the box, type the message explicitly.
+        // If intent prefill didn't populate the box, type the message explicitly (supporting both WhatsApp hints).
         val clickResult = JarvisAccessibilityService.clickText("Send")
         var sent = clickResult["ok"] == true && clickResult["ui_changed"] == true
         if (!sent) {
-            JarvisAccessibilityService.typeText("Type a message", body)
+            val typedPrimary = JarvisAccessibilityService.typeText("Type a message", body)
+            if (typedPrimary["ok"] != true) {
+                JarvisAccessibilityService.typeText("Message", body)
+            }
             val retrySend = JarvisAccessibilityService.clickText("Send")
             sent = retrySend["ok"] == true && retrySend["ui_changed"] == true
         }
@@ -926,9 +1006,32 @@ class CreativeAndAppBridge(private val context: Context) {
                     "previous", "prev" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
                     else -> return mapOf("ok" to false, "reason" to "Unsupported media action: $action")
                 }
+                val wasPlaying = am.isMusicActive
                 am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
                 am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
-                mapOf("ok" to true, "action" to normalized, "reason" to "Sent media control: $normalized.")
+                val checkState = normalized in listOf("pause", "play", "resume", "toggle", "play_pause")
+                if (checkState) {
+                    Thread.sleep(180L)
+                }
+                val isPlayingAfter = am.isMusicActive
+                val stateVerified = when (normalized) {
+                    "pause" -> !isPlayingAfter
+                    "play", "resume" -> isPlayingAfter
+                    "toggle", "play_pause" -> isPlayingAfter != wasPlaying
+                    else -> true
+                }
+                mapOf(
+                    "ok" to true,
+                    "action" to normalized,
+                    "was_playing" to wasPlaying,
+                    "is_playing_after" to isPlayingAfter,
+                    "verified" to stateVerified,
+                    "reason" to when {
+                        !checkState -> "Sent media control: $normalized."
+                        stateVerified -> "Sent media control: $normalized (playing: $isPlayingAfter)."
+                        else -> "Sent media control: $normalized, but active playback state did not change yet (playing: $isPlayingAfter)."
+                    },
+                )
             }
         }
     }
@@ -941,6 +1044,7 @@ class CreativeAndAppBridge(private val context: Context) {
         }
         return runCatching {
             val baseUri = Uri.parse(cleanUrl)
+            val startMs = System.currentTimeMillis()
             val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
@@ -949,6 +1053,7 @@ class CreativeAndAppBridge(private val context: Context) {
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS-X/1.1")
             }
             val code = conn.responseCode
+            val latencyMs = (System.currentTimeMillis() - startMs).toInt()
             val html = if (code in 200..299) {
                 conn.inputStream.bufferedReader().use { it.readText().take(300_000) }
             } else {
@@ -959,6 +1064,7 @@ class CreativeAndAppBridge(private val context: Context) {
                 return mapOf(
                     "ok" to false,
                     "http_status" to code,
+                    "latency_ms" to latencyMs,
                     "reason" to "Storefront returned HTTP $code.",
                 )
             }
@@ -971,7 +1077,7 @@ class CreativeAndAppBridge(private val context: Context) {
             val metaDesc = decodeEntities(extractMeta(html, "og:description") ?: extractMeta(html, "description") ?: "")
             val ogImage = resolveUrl(baseUri, decodeEntities(extractMeta(html, "og:image") ?: ""))
 
-            val productHrefRegex = Regex("""href=["']((?:https?://[^"']+)?/(?:products|collections)/[^"'?#]+)["']""", RegexOption.IGNORE_CASE)
+            val productHrefRegex = Regex("""href=["']((?:https?://[^"']+)?/(?:products?|collections)/[^"'?#]+)["']""", RegexOption.IGNORE_CASE)
             val productLinks = LinkedHashSet<String>()
             for (m in productHrefRegex.findAll(html)) {
                 val resolved = resolveUrl(baseUri, m.groupValues[1])
@@ -983,7 +1089,7 @@ class CreativeAndAppBridge(private val context: Context) {
             if (siteTitle.isBlank()) issues.add("Missing storefront title / og:title")
             if (metaDesc.isBlank()) issues.add("Missing storefront description / og:description")
             if (ogImage.isBlank()) issues.add("Missing storefront social preview image (og:image)")
-            if (productLinks.isEmpty()) issues.add("No /products/ links detected in initial HTML (may be client-rendered)")
+            if (productLinks.isEmpty()) issues.add("No /product(s)/ links detected in initial HTML (may be client-rendered)")
 
             val sampledProducts = mutableListOf<Map<String, Any?>>()
             for (link in productLinks.take(3)) {
@@ -1010,12 +1116,13 @@ class CreativeAndAppBridge(private val context: Context) {
                 "ok" to true,
                 "url" to cleanUrl,
                 "http_status" to code,
+                "latency_ms" to latencyMs,
                 "site_title" to siteTitle,
                 "product_links_found" to productLinks.size,
                 "sampled_products" to sampledProducts,
                 "issues" to issues,
                 "analytics_note" to "Public storefront inspection only — live orders, revenue, and traffic require authenticated Fourthwall dashboard access.",
-                "reason" to "Audited $cleanUrl (HTTP $code): ${productLinks.size} product link(s) found, ${sampledProducts.size} sampled, ${issues.size} presentation issue(s).",
+                "reason" to "Audited $cleanUrl (HTTP $code, ${latencyMs}ms): ${productLinks.size} product link(s) found, ${sampledProducts.size} sampled, ${issues.size} presentation issue(s).",
             )
         }.getOrElse { err ->
             mapOf("ok" to false, "reason" to "Storefront audit failed: ${err.message ?: "network error"}")
@@ -1026,7 +1133,8 @@ class CreativeAndAppBridge(private val context: Context) {
      * Calls the authenticated Windows PC Companion from native Kotlin so the
      * pairing token remains encrypted inside Android Keystore and never crosses Dart.
      *
-     * Allows https:// endpoints everywhere and http:// strictly on loopback/private LAN hosts.
+     * Matches res/xml/network_security_config.xml: allows https:// everywhere and
+     * http:// strictly on loopback hosts (localhost, 127.0.0.1, 10.0.2.2).
      */
     fun performPcRequest(
         baseUrl: String,
@@ -1042,14 +1150,12 @@ class CreativeAndAppBridge(private val context: Context) {
             ?: return mapOf("ok" to false, "reason" to "Invalid PC Companion URL.")
         val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-        val isPrivateHost = host == "127.0.0.1" || host == "localhost" ||
-            host.startsWith("10.") || host.startsWith("192.168.") ||
-            Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(host)
-        if (scheme != "https" && !(scheme == "http" && isPrivateHost)) {
+        val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2"
+        if (scheme != "https" && !(scheme == "http" && isLoopback)) {
             return mapOf(
                 "ok" to false,
-                "status" to "INSECURE_URL_BLOCKED",
-                "reason" to "Use https:// (or local LAN/localhost http:// via VPN/Tailscale) for the PC Companion.",
+                "status" to "CLEARTEXT_BLOCKED_BY_POLICY",
+                "reason" to "Android network policy blocks plain HTTP to $host. Use an https:// tunnel (e.g. Tailscale/Cloudflare) or connect over USB with `adb reverse tcp:8787 tcp:8787` and http://127.0.0.1:8787.",
             )
         }
         val token = keyStore.getApiKeyInternal(SecureKeyStore.SLOT_PC_COMPANION)

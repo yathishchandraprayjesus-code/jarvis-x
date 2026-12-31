@@ -807,5 +807,109 @@ void main() {
       final deleted = await orchestrator.tools.dispatch('delete_automation', {'id': autoId});
       expect(deleted.payload['ok'], isTrue);
     });
+
+    test('Three independent tasks run truly concurrently with barrier proof while SCREEN tasks serialize', () async {
+      final scheduler = ResourceScheduler(bridge, maxConcurrent: 4);
+      final allEntered = Completer<void>();
+      final s1Entered = Completer<void>();
+      final release = Completer<void>();
+      final entered = <String>[];
+      final screenEvents = <String>[];
+      final screenHold = Completer<void>();
+
+      Future<TaskExecutionOutcome> barrierJob(String name) async {
+        entered.add(name);
+        if (entered.length == 3 && !allEntered.isCompleted) {
+          allEntered.complete();
+        }
+        await release.future;
+        return const TaskExecutionOutcome(status: TaskStatus.completed);
+      }
+
+      await scheduler.submit(
+        title: 'Task 1',
+        assignedAgent: 'worker_1',
+        work: (_, _) => barrierJob('t1'),
+      );
+      await scheduler.submit(
+        title: 'Task 2',
+        assignedAgent: 'worker_2',
+        work: (_, _) => barrierJob('t2'),
+      );
+      await scheduler.submit(
+        title: 'Task 3',
+        assignedAgent: 'worker_3',
+        work: (_, _) => barrierJob('t3'),
+      );
+      await scheduler.submit(
+        title: 'Screen Lock 1',
+        assignedAgent: 'ui',
+        exclusiveResource: DeviceResource.screen,
+        work: (_, _) async {
+          screenEvents.add('s1_start');
+          if (!s1Entered.isCompleted) s1Entered.complete();
+          await screenHold.future;
+          screenEvents.add('s1_end');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      await scheduler.submit(
+        title: 'Screen Lock 2',
+        assignedAgent: 'ui',
+        exclusiveResource: DeviceResource.screen,
+        work: (_, _) async {
+          screenEvents.add('s2_start');
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+
+      // Wait for all 3 independent tasks AND Screen Lock 1 to hold all 4 slots simultaneously.
+      await Future.wait([
+        allEntered.future,
+        s1Entered.future,
+      ]).timeout(const Duration(seconds: 2));
+      expect(entered.toSet(), {'t1', 't2', 't3'});
+      expect(screenEvents, ['s1_start']);
+
+      release.complete();
+      screenHold.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(screenEvents, ['s1_start', 's1_end', 's2_start']);
+      scheduler.dispose();
+    });
+
+    test('Direct English/Telugu dialer commands and run automations work without recursion or _busy deadlock', () async {
+      await orchestrator.submitUserMessage('dialer');
+      expect(bridge.calls.contains('openApp:dialer'), isTrue);
+
+      await orchestrator.submitUserMessage('డయలర్');
+      expect(bridge.calls.where((c) => c == 'openApp:dialer').length, 2);
+
+      final createdActive = await orchestrator.tools.dispatch('schedule_automation', {
+        'name': 'PC check',
+        'trigger_type': 'manual',
+        'command': 'pc status',
+      });
+      final activeId = createdActive.payload['id'].toString();
+      await orchestrator.tools.dispatch('schedule_automation', {
+        'name': 'Recursive guard',
+        'trigger_type': 'manual',
+        'command': 'run automations',
+      });
+      await bridge.upsertAutomation(
+        id: 'auto_inactive',
+        name: 'Disabled check',
+        triggerType: 'manual',
+        command: 'open canva',
+        isActive: false,
+      );
+
+      await orchestrator.submitUserMessage('run automations');
+      expect(bridge.calls.contains('pc:system_status'), isTrue);
+      expect(bridge.calls.contains('recordAutomationRun:$activeId'), isTrue);
+      expect(bridge.calls.contains('recordAutomationRun:auto_inactive'), isFalse);
+      expect(orchestrator.messages.last.statusBadge, 'Automations ran');
+      expect(orchestrator.messages.last.content, contains('PC check'));
+    });
   });
 }

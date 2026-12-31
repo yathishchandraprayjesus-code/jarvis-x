@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -39,6 +41,8 @@ class MainActivity : FlutterActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingPermissionKey: String? = null
     private var pendingProjectionResult: MethodChannel.Result? = null
+    @Volatile
+    private var micListenSession = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +55,13 @@ class MainActivity : FlutterActivity() {
         aiBridge = AiHttpBridge(keyStore)
         voice.configure(db.getSetting("speech_locale"), db.getSetting("speech_rate")?.toFloatOrNull())
         voice.initTtsIfNeeded()
+        dbExecutor.execute {
+            runCatching {
+                if (db.getSetting("scheduler_enabled") == "1" || db.listWebsiteMonitors().isNotEmpty()) {
+                    JarvisJobSchedulerService.schedulePeriodic(applicationContext, 60)
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -109,9 +120,24 @@ class MainActivity : FlutterActivity() {
             }
             "startListening" -> {
                 val locale = call.argument<String>("locale")
-                voice.startListening(locale) { payload -> result.success(payload) }
+                val session = ++micListenSession
+                val hasMic = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) {
+                    runCatching { JarvisMicService.start(this, "Listening") }
+                }
+                voice.startListening(locale) { payload ->
+                    if (session == micListenSession) {
+                        runCatching { JarvisMicService.stop(this) }
+                    }
+                    result.success(payload)
+                }
             }
             "cancelListening" -> {
+                micListenSession++
+                runCatching { JarvisMicService.stop(this) }
                 voice.cancelListening("Cancelled by user.")
                 result.success(true)
             }
@@ -228,7 +254,26 @@ class MainActivity : FlutterActivity() {
                 apps.controlMedia(call.argument<String>("action").orEmpty())
             }
             "auditFourthwallStorefront" -> runAsync(result) {
-                apps.auditFourthwallStorefront(call.argument<String>("url").orEmpty())
+                val targetUrl = call.argument<String>("url").orEmpty()
+                val res = apps.auditFourthwallStorefront(targetUrl)
+                val status = (res["http_status"] as? Number)?.toInt()
+                val latency = (res["latency_ms"] as? Number)?.toInt()
+                val title = res["site_title"] as? String
+                val normalized = targetUrl.trim().trimEnd('/')
+                dbExecutor.submit {
+                    runCatching {
+                        db.listWebsiteMonitors()
+                            .filter {
+                                val u = (it["url"] as? String)?.trim()?.trimEnd('/').orEmpty()
+                                u.equals(normalized, ignoreCase = true)
+                            }
+                            .forEach { m ->
+                                val id = m["id"] as? String ?: return@forEach
+                                db.updateWebsiteMonitorResult(id, status, latency, title)
+                            }
+                    }
+                }.get()
+                res
             }
             "discoverAiApps" -> runAsync(result) { phoneAi.discoverAndPersistAiApps() }
             "cancelPhoneAiSession" -> {
@@ -364,11 +409,14 @@ class MainActivity : FlutterActivity() {
             }
             "listProjectContexts" -> runDb(result) { db.listProjectContexts() }
             "upsertWebsiteMonitor" -> runDb(result) {
-                db.upsertWebsiteMonitor(
+                val ok = db.upsertWebsiteMonitor(
                     id = call.argument<String>("id").orEmpty(),
                     label = call.argument<String>("label").orEmpty(),
                     url = call.argument<String>("url").orEmpty(),
                 )
+                db.putSetting("scheduler_enabled", "1")
+                runCatching { JarvisJobSchedulerService.schedulePeriodic(applicationContext, 60) }
+                ok
             }
             "listWebsiteMonitors" -> runDb(result) { db.listWebsiteMonitors() }
             "upsertApproval" -> runDb(result) {
@@ -548,6 +596,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        micListenSession++
+        runCatching { JarvisMicService.stop(this) }
         phoneAi.cancelActiveSession()
         voice.destroy()
         dbExecutor.shutdownNow()

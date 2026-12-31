@@ -32,6 +32,21 @@
         <package android:name="com.anthropic.claude" />
         <package android:name="ai.perplexity.app.android" />
         <package android:name="com.microsoft.copilot" />
+        <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.samsung.android.dialer" />
+        <package android:name="com.google.android.dialer" />
+        <package android:name="com.samsung.android.app.contacts" />
+        <package android:name="com.google.android.contacts" />
+        <package android:name="com.samsung.android.messaging" />
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="com.sec.android.app.camera" />
+        <package android:name="com.sec.android.gallery3d" />
+        <package android:name="com.google.android.apps.photos" />
+        <package android:name="com.sec.android.app.clockpackage" />
+        <package android:name="com.sec.android.app.popupcalculator" />
+        <package android:name="com.sec.android.app.myfiles" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.spotify.music" />
         <package android:name="com.google.android.tts" />
         <package android:name="com.samsung.SMT" />
         <intent>
@@ -69,6 +84,12 @@
         <intent>
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="smsto" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SET_ALARM" />
         </intent>
     </queries>
 

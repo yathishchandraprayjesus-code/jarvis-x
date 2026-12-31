@@ -108,7 +108,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   if (urgentAlert != null)
                     GestureDetector(
-                      onTap: _openSettings,
+                      onTap: () {
+                        if (urgentAlert.id == 'failed_tasks' || urgentAlert.id.startsWith('stuck_')) {
+                          _openTasks();
+                        } else if (urgentAlert.id.startsWith('mon_')) {
+                          _openBusiness();
+                        } else {
+                          _openSettings();
+                        }
+                      },
                       child: Container(
                         margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

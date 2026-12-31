@@ -245,6 +245,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     _vision = await bridge.getScreenVisionStatus();
     _aiConfig = await bridge.getAiConfig();
     _aiApps = await bridge.discoverAiApps();
+    _automations = await bridge.listAutomations(limit: 30);
     await policy.load();
     await business.load();
     _safeNotify();
@@ -609,9 +610,69 @@ class AssistantOrchestrator extends ChangeNotifier {
     );
   }
 
-  Future<void> _handleDirectLocalCommand(String text, {required bool fromVoice}) async {
+  Future<void> _handleDirectLocalCommand(
+    String text, {
+    required bool fromVoice,
+    bool allowAutomations = true,
+  }) async {
     final lower = text.toLowerCase();
     final shouldSpeak = (fromVoice || _voiceCallMode) && _speakReplies;
+
+    if (allowAutomations &&
+        (lower == 'run automations' ||
+            lower == 'run my automations' ||
+            lower == 'run scheduled tasks' ||
+            lower == 'execute automations')) {
+      _automations = await bridge.listAutomations(limit: 30);
+      final active = _automations.where((a) {
+        final flag = a['is_active'];
+        return flag == 1 || flag == true || flag == '1';
+      }).toList();
+      if (active.isEmpty) {
+        await _appendPersistedAssistant(
+          'No active saved automations found.',
+          badge: 'No automations',
+          speak: shouldSpeak,
+        );
+        return;
+      }
+      final ran = <String>[];
+      for (final a in active) {
+        final id = a['id']?.toString() ?? '';
+        final cmd = a['command']?.toString().trim() ?? '';
+        final name = a['name']?.toString().trim().isNotEmpty == true
+            ? a['name'].toString().trim()
+            : cmd;
+        if (cmd.isEmpty) continue;
+        await _handleDirectLocalCommand(cmd, fromVoice: false, allowAutomations: false);
+        if (id.isNotEmpty) {
+          await bridge.recordAutomationRun(id);
+        }
+        ran.add(name);
+      }
+      _automations = await bridge.listAutomations(limit: 30);
+      _safeNotify();
+      await _appendPersistedAssistant(
+        'Ran ${ran.length} automation(s): ${ran.join(', ')}.',
+        badge: 'Automations ran',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'dialer' ||
+        lower == 'phone' ||
+        lower == 'phone app' ||
+        text.contains('డయలర్') ||
+        (text.contains('ఫోన్') && text.contains('ఓపెన్'))) {
+      final res = await tools.dispatch('open_app', {'app_name': 'dialer'});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Opened dialer.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
 
     if (lower.contains('grace of lord') && (lower.contains('marketing') || lower.contains('customer'))) {
       final res = await tools.dispatch('run_grace_of_lord_marketing', {

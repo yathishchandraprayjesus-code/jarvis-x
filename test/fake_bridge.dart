@@ -472,7 +472,14 @@ class FakeJarvisBridge implements JarvisBridge {
   }
 
   @override
-  Future<void> recordAutomationRun(String id) async {}
+  Future<void> recordAutomationRun(String id) async {
+    calls.add('recordAutomationRun:$id');
+    for (final a in storedAutomations) {
+      if (a['id'] == id) {
+        a['run_count'] = ((a['run_count'] as int?) ?? 0) + 1;
+      }
+    }
+  }
 
   @override
   Future<String> upsertTask(AssistantTask task) async {

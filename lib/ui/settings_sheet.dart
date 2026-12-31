@@ -423,7 +423,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           controller: _pcUrlController,
                           keyboardType: TextInputType.url,
                           decoration: const InputDecoration(
-                            hintText: 'http://192.168.1.x:8787 or https://...',
+                            hintText: 'https://... or http://127.0.0.1:8787 (adb reverse)',
                           ),
                         ),
                         const SizedBox(height: 8),

@@ -43,6 +43,8 @@ class JarvisToolRegistry {
   });
 
   final JarvisBridge bridge;
+  int _idSeq = 0;
+  String _nextId(String prefix) => '${prefix}_${DateTime.now().millisecondsSinceEpoch}_${++_idSeq}';
   final ResourceScheduler scheduler;
   final AuthorizationPolicy policy;
   final DelegationEngine delegation;
@@ -951,7 +953,7 @@ class JarvisToolRegistry {
 
       case 'schedule_automation':
         final autoId = await bridge.upsertAutomation(
-          id: 'auto_${DateTime.now().millisecondsSinceEpoch}',
+          id: _nextId('auto'),
           name: args['name']?.toString() ?? 'Scheduled task',
           triggerType: args['trigger_type']?.toString() ?? 'manual',
           command: args['command']?.toString() ?? '',
@@ -1073,8 +1075,8 @@ class JarvisToolRegistry {
 
     final autoAuthorized = policy.shouldAutoSendWhatsApp(name);
     if (!autoAuthorized) {
-      final taskId = 'task_wa_${DateTime.now().millisecondsSinceEpoch}';
-      final approvalId = 'appr_${DateTime.now().millisecondsSinceEpoch}';
+      final taskId = _nextId('task_wa');
+      final approvalId = _nextId('appr');
       final approval = ApprovalRequest(
         id: approvalId,
         taskId: taskId,
