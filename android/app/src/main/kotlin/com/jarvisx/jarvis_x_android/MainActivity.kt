@@ -172,6 +172,13 @@ class MainActivity : FlutterActivity() {
             }
 
             // --- Accessibility & Device Automation (isolated serial lane) ---
+            "isDeviceLocked" -> {
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                val locked = runCatching {
+                    km != null && (km.isKeyguardLocked || km.isDeviceLocked)
+                }.getOrDefault(false)
+                result.success(locked)
+            }
             "setAutomationPaused" -> {
                 JarvisAccessibilityService.automationPaused = call.argument<Boolean>("paused") ?: false
                 result.success(true)

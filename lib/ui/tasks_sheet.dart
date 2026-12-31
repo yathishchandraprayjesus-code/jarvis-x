@@ -179,6 +179,31 @@ class TasksSheet extends StatelessWidget {
                               ),
                             ),
                         ],
+                        if (orchestrator.reminders.items.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          const Text(
+                            'Reminders',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.accent,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          for (final r in orchestrator.reminders.items.take(4))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                '• [${r.status}] ${r.title}${r.lastResult.isNotEmpty ? ' — ${r.lastResult}' : ''}',
+                                style: TextStyle(
+                                  color: r.status == 'DEFERRED_LOCKED'
+                                      ? JarvisTheme.warning
+                                      : JarvisTheme.textSecondary,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                        ],
                       ],
                     ),
                   ),

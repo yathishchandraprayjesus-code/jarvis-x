@@ -13,6 +13,7 @@ import 'evolution_engine.dart';
 import 'models.dart';
 import 'native_bridge.dart';
 import 'proactive_monitor.dart';
+import 'reminder_engine.dart';
 import 'resource_scheduler.dart';
 import 'tool_registry.dart';
 
@@ -22,8 +23,9 @@ import 'tool_registry.dart';
 /// mode, phone-native AI-to-AI orchestration, ChatGPT <-> Antigravity
 /// collaboration, GRACE OF LORD autonomous marketing delegation,
 /// AdaptivePromptEngine customization & preference learning, AiSupervisor
-/// multi-round critique/failover & 5m no-reply continuation, EvolutionEngine
-/// self-diagnosis/learning, proactive monitoring, and approvals.
+/// multi-round critique/failover & 5m no-reply continuation, ReminderEngine
+/// timed/missed-task recovery, EvolutionEngine self-diagnosis/learning,
+/// proactive monitoring, and approvals.
 class AssistantOrchestrator extends ChangeNotifier {
   AssistantOrchestrator({required this.bridge}) {
     scheduler = ResourceScheduler(bridge);
@@ -33,6 +35,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     evolution = EvolutionEngine(bridge);
     promptEngine = AdaptivePromptEngine(bridge);
     collaboration = CollaborationEngine(bridge);
+    reminders = ReminderEngine(bridge);
     supervisor = AiSupervisor(
       bridge: bridge,
       promptEngine: promptEngine,
@@ -46,6 +49,20 @@ class AssistantOrchestrator extends ChangeNotifier {
         ),
       );
     };
+    reminders.onExecuteReminder = (item) async {
+      await _handleDirectLocalCommand(item.command, fromVoice: false);
+      return _messages.isNotEmpty ? _messages.last.content : 'Executed "${item.command}".';
+    };
+    reminders.onReminderReport = (item, message) {
+      unawaited(
+        _appendPersistedAssistant(
+          message,
+          badge: item.status == 'DEFERRED_LOCKED'
+              ? 'Phone locked'
+              : (item.status == 'MISSED_RECOVERED' ? 'Missed recovered' : 'Reminder'),
+        ),
+      );
+    };
     tools = JarvisToolRegistry(
       bridge: bridge,
       scheduler: scheduler,
@@ -56,6 +73,7 @@ class AssistantOrchestrator extends ChangeNotifier {
       promptEngine: promptEngine,
       supervisor: supervisor,
       collaboration: collaboration,
+      reminders: reminders,
     );
     scheduler.addListener(_safeNotify);
     delegation.addListener(_safeNotify);
@@ -64,6 +82,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     promptEngine.addListener(_safeNotify);
     supervisor.addListener(_safeNotify);
     collaboration.addListener(_safeNotify);
+    reminders.addListener(_safeNotify);
     _registerRecoveryHandlers();
   }
 
@@ -117,6 +136,7 @@ class AssistantOrchestrator extends ChangeNotifier {
   late final AdaptivePromptEngine promptEngine;
   late final AiSupervisor supervisor;
   late final CollaborationEngine collaboration;
+  late final ReminderEngine reminders;
   late final JarvisToolRegistry tools;
 
   StreamSubscription<Map<String, dynamic>>? _eventSub;
@@ -184,7 +204,7 @@ class AssistantOrchestrator extends ChangeNotifier {
           id: 'welcome',
           role: 'assistant',
           content:
-              'Hi, I\'m JARVIS X. Tell me what you\'d like done in English or Telugu — I can handle the campaign, check everything, ask ChatGPT, stage work for Antigravity, or message Mom safely.',
+              'Hi, I\'m JARVIS X. Tell me what you\'d like done in English or Telugu — I can handle the campaign, check everything, ask ChatGPT, stage work for Antigravity, set reminders, or message Mom safely.',
           createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
       );
@@ -207,6 +227,7 @@ class AssistantOrchestrator extends ChangeNotifier {
       promptEngine.load(),
       supervisor.load(),
       collaboration.load(),
+      reminders.load(),
     ]);
     _permissions = results[0] as List<PermissionItem>;
     _voice = results[1] as VoiceStatus;
@@ -217,6 +238,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     _aiApps = results[6] as List<Map<String, dynamic>>;
     _automations = results[7] as List<Map<String, dynamic>>;
     await supervisor.resolveOverdueDecisions();
+    await reminders.processDueReminders();
     _safeNotify();
   }
 
@@ -291,6 +313,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     await policy.load();
     await business.load();
     await supervisor.resolveOverdueDecisions();
+    await reminders.processDueReminders();
     _safeNotify();
   }
 
@@ -705,6 +728,32 @@ class AssistantOrchestrator extends ChangeNotifier {
     }
 
     // --- Collaboration, Family & Conversational Short Commands ---
+    final parsedRem = ReminderEngine.parseReminderPhrase(text);
+    if (parsedRem != null) {
+      final dueUtc = DateTime.now().toUtc().add(parsedRem.delay);
+      final item = await reminders.scheduleReminder(
+        title: parsedRem.command,
+        command: parsedRem.command,
+        dueAtUtc: dueUtc,
+      );
+      await _appendPersistedAssistant(
+        'Saved reminder "${item.title}" for ${parsedRem.delay.inMinutes >= 1 ? '${parsedRem.delay.inMinutes}m' : '${parsedRem.delay.inSeconds}s'} from now.'
+        '${item.requiresUnlockedScreen ? ' Note: needs unlocked screen to launch apps.' : ''}',
+        badge: 'Reminder set',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+    if (lower == 'list reminders' || lower == 'show reminders' || lower == 'my reminders' || lower == 'reminders') {
+      final res = await tools.dispatch('list_reminders', {});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Checked reminders.',
+        badge: 'Reminders',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
     if (lower == 'handle the campaign' || lower == 'handle campaign' || lower == 'run the campaign') {
       final res = await tools.dispatch('run_grace_of_lord_marketing', {
         'objective': 'Handle the complete zero-budget GRACE OF LORD USA/UK campaign (audit, prompt refinement, Muse supervision, designs, video brief, and order check)',
@@ -1279,9 +1328,10 @@ class AssistantOrchestrator extends ChangeNotifier {
   }
 
   Future<String> _buildLiveBriefing() async {
-    String foreground = 'unknown (Accessibility off)';
+    final locked = await bridge.isDeviceLocked();
+    String foreground = locked ? 'screen locked' : 'unknown (Accessibility off)';
     final a11yReady = _permissions.any((p) => p.key == 'accessibility' && p.isReady);
-    if (a11yReady) {
+    if (!locked && a11yReady) {
       final scr = await bridge.inspectScreen();
       if (scr['ok'] == true && (scr['active_package']?.toString().isNotEmpty == true)) {
         foreground = scr['active_package'].toString();
@@ -1296,8 +1346,10 @@ class AssistantOrchestrator extends ChangeNotifier {
     final alertLine = alertList.isEmpty
         ? 'No health alerts.'
         : 'Top alert: ${alertList.first.title} — ${alertList.first.suggestedFix}';
-    return 'Foreground app: $foreground. Screen Vision: ${_vision.active ? 'Active' : 'Off'}. '
-        'Active tasks: ${scheduler.activeTasks.length}. $wfLine $alertLine';
+    return 'Lock: ${locked ? 'Locked' : 'Unlocked'}. Foreground app: $foreground. '
+        'Screen Vision: ${_vision.active ? 'Active' : 'Off'}. '
+        'Active tasks: ${scheduler.activeTasks.length}. Reminders pending: ${reminders.pendingItems.length}. '
+        '$wfLine $alertLine';
   }
 
   Future<void> checkOrdersNow() => submitUserMessage('Check orders');
@@ -1421,6 +1473,7 @@ ${supervisor.toPromptContext()}
     promptEngine.removeListener(_safeNotify);
     supervisor.removeListener(_safeNotify);
     collaboration.removeListener(_safeNotify);
+    reminders.removeListener(_safeNotify);
     scheduler.dispose();
     delegation.dispose();
     business.dispose();
@@ -1428,6 +1481,7 @@ ${supervisor.toPromptContext()}
     promptEngine.dispose();
     supervisor.dispose();
     collaboration.dispose();
+    reminders.dispose();
     super.dispose();
   }
 }

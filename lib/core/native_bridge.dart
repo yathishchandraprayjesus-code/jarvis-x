@@ -26,6 +26,7 @@ abstract class JarvisBridge {
   Future<ScreenVisionStatus> stopScreenVision();
   Future<ScreenVisionStatus> setScreenVisionPaused(bool paused);
 
+  Future<bool> isDeviceLocked();
   Future<void> setAutomationPaused(bool paused);
   Future<Map<String, dynamic>> inspectScreen();
   Future<Map<String, dynamic>> detectScreenDialogs();
@@ -267,6 +268,11 @@ class MethodChannelJarvisBridge implements JarvisBridge {
     return ScreenVisionStatus.fromMap(
       await _invokeMap('setScreenVisionPaused', {'paused': paused}),
     );
+  }
+
+  @override
+  Future<bool> isDeviceLocked() async {
+    return (await _channel.invokeMethod<bool>('isDeviceLocked')) ?? false;
   }
 
   @override

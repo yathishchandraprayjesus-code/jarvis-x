@@ -164,6 +164,11 @@ class FakeJarvisBridge implements JarvisBridge {
     return visionStatus;
   }
 
+  bool deviceLocked = false;
+
+  @override
+  Future<bool> isDeviceLocked() async => deviceLocked;
+
   @override
   Future<void> setAutomationPaused(bool paused) async {}
 

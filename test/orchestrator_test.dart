@@ -1304,4 +1304,87 @@ void main() {
       expect(orchestrator.promptEngine.observations.any((o) => o.value.contains('professional')), isTrue);
     });
   });
+
+  group('ReminderEngine, Keyguard Lock Guard, Approval Classifier & Streetwear Brand', () {
+    test('Natural reminder parsing, missed recovery, and locked-screen deferral work honestly', () async {
+      await orchestrator.submitUserMessage('Remind me in 15 minutes to check orders');
+      expect(orchestrator.messages.last.statusBadge, 'Reminder set');
+      expect(orchestrator.reminders.pendingItems.length, 1);
+
+      // Schedule a screen-interactive reminder already past due while phone is locked.
+      bridge.deviceLocked = true;
+      final lockedItem = await orchestrator.reminders.scheduleReminder(
+        title: 'Open Canva',
+        command: 'open canva',
+        dueAtUtc: DateTime.now().toUtc().subtract(const Duration(minutes: 5)),
+      );
+      await orchestrator.reminders.processDueReminders();
+      final afterLocked = orchestrator.reminders.items.firstWhere((r) => r.id == lockedItem.id);
+      expect(afterLocked.status, 'DEFERRED_LOCKED');
+
+      // Unlock and verify missed-task recovery runs cleanly.
+      bridge.deviceLocked = false;
+      await orchestrator.reminders.processDueReminders();
+      final recovered = orchestrator.reminders.items.firstWhere((r) => r.id == lockedItem.id);
+      expect(recovered.status, 'MISSED_RECOVERED');
+
+      // Non-screen reminder runs even while locked!
+      bridge.deviceLocked = true;
+      final bgItem = await orchestrator.reminders.scheduleReminder(
+        title: 'PC check',
+        command: 'pc status',
+        dueAtUtc: DateTime.now().toUtc().subtract(const Duration(minutes: 2)),
+      );
+      await orchestrator.reminders.processDueReminders();
+      final bgDone = orchestrator.reminders.items.firstWhere((r) => r.id == bgItem.id);
+      expect(bgDone.status, 'MISSED_RECOVERED');
+      bridge.deviceLocked = false;
+    });
+
+    test('send_prompt_to_ai_app refuses to operate external UI while phone is locked', () async {
+      bridge.deviceLocked = true;
+      final res = await orchestrator.tools.dispatch('send_prompt_to_ai_app', {
+        'app_key': 'muse',
+        'prompt': 'Research hoodies',
+      });
+      expect(res.statusBadge, 'Phone locked');
+      expect(res.payload['status'], 'DEVICE_LOCKED');
+      expect(bridge.calls.any((c) => c.startsWith('phoneAi:')), isFalse);
+      bridge.deviceLocked = false;
+    });
+
+    test('classify_app_approval allows routine prompts and protects OS/auth/financial/public/unknown dialogs', () async {
+      final safe = await orchestrator.tools.dispatch('classify_app_approval', {
+        'app_package': 'com.canva.editor',
+        'dialog_text': 'Save draft',
+      });
+      expect(safe.payload['bucket'], 'ROUTINE_SAFE');
+
+      for (final risky in const [
+        'Allow JARVIS X to access your contacts?',
+        'Enter 2FA verification code',
+        'Confirm checkout payment \$29',
+        'Publish post publicly now?',
+        'Uninstall app and clear data',
+        'Ambiguous custom dialog text',
+      ]) {
+        final cls = await orchestrator.tools.dispatch('classify_app_approval', {
+          'app_package': 'com.example.app',
+          'dialog_text': risky,
+        });
+        expect(cls.payload['bucket'], 'USER_APPROVAL_REQUIRED');
+      }
+    });
+
+    test('AdaptivePromptEngine reflects premium Christian streetwear identity for GRACE OF LORD', () {
+      final brief = orchestrator.promptEngine.customizePrompt(
+        rawInstruction: 'Design a hoodie post',
+        taskType: 'image_design',
+        targetTool: 'canva',
+        productSummary: 'Faith Hoodie (45 USD)',
+      );
+      expect(brief.customizedPrompt, contains('premium Christian streetwear'));
+      expect(brief.customizedPrompt, contains('USA and UK Christian streetwear'));
+    });
+  });
 }

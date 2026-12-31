@@ -269,24 +269,24 @@ class AdaptivePromptEngine extends ChangeNotifier {
 
     final toolSpecificGuidance = switch (tool) {
       'chatgpt' || 'gemini_app' =>
-        'Act as a senior creative director & prompt engineer. Output a crisp, ready-to-paste prompt with clear subject, lighting/composition, typography/hook, target audience, and constraints. Avoid filler explanations.',
+        'Act as a senior creative director & prompt engineer for premium Christian streetwear. Output a crisp, ready-to-paste prompt with clear subject, lighting/composition, typography/hook, target audience, and constraints. Avoid filler explanations.',
       'muse' =>
-        'Return structured, concise, actionable research bullets: (1) USA & UK buyer motivations, (2) 3 organic short-form content concepts with hooks, (3) honest conversion/presentation fixes. Keep every idea zero-budget and authentic.',
+        'Return structured, concise, actionable research bullets for premium Christian streetwear: (1) USA & UK buyer motivations, (2) 3 organic short-form content concepts with hooks, (3) honest conversion/presentation fixes. Keep every idea zero-budget and authentic.',
       'canva' =>
-        'Format: 1080x1350 Instagram/Pinterest poster and 1080x1920 Story variant. Layout: bold focal real product shot, generous negative space, high-contrast clean sans/editorial typography, subtle brand footer "$defaultBrand". $photoLine',
+        'Format: 1080x1350 Instagram/Pinterest poster and 1080x1920 Story variant for premium Christian streetwear. Layout: bold focal real product shot, generous negative space, high-contrast clean editorial typography, subtle brand footer "$defaultBrand". $photoLine',
       'adobe_express' =>
-        'Format: clean social ad set (1:1 feed + 9:16 story) with refined lighting harmonization around the real product photo, crisp headline hierarchy, and minimal brand mark "$defaultBrand". $photoLine',
+        'Format: clean social ad set (1:1 feed + 9:16 story) for premium Christian streetwear with refined lighting harmonization around the real product photo, crisp headline hierarchy, and minimal brand mark "$defaultBrand". $photoLine',
       'google_flow' =>
-        'Aspect ratio: 9:16 vertical, 8-10 seconds. Opening 2s close-up pan on the real garment/product, natural daylight lifestyle mood appealing to US/UK young adults, subtle depth-of-field, steady camera motion, space left at bottom for clean captions. No distorted text, no fake logos, no artificial claims.',
+        'Aspect ratio: 9:16 vertical, 8-10 seconds. Premium Christian streetwear aesthetic: opening 2s close-up pan on the real garment/product, natural daylight urban/lifestyle mood appealing to US/UK young adults, subtle depth-of-field, steady camera motion, space left at bottom for clean captions. No distorted text, no fake logos, no artificial claims.',
       'capcut' =>
-        '9:16 vertical edit (10-15s): 0-2s punchy hook cut, beat-synced gentle zoom transitions (no gimmicky shakes), high-contrast mobile-safe captions, soft royalty-free ambient music, closing 2s card with honest product name, price, and link-in-bio CTA ($storefrontUrl).',
+        '9:16 vertical edit (10-15s) for premium Christian streetwear: 0-2s punchy hook cut, beat-synced gentle zoom transitions (no gimmicky shakes), high-contrast mobile-safe captions, soft royalty-free ambient music, closing 2s card with honest product name, price, and link-in-bio CTA ($storefrontUrl).',
       _ => 'Produce clear, concrete, immediately usable output aligned strictly to the real goal.',
     };
 
     final customized = [
-      'GOAL: $cleanRaw (Task: $taskType | Brand: $defaultBrand | Store: $storefrontUrl).',
+      'GOAL: $cleanRaw (Task: $taskType | Brand: $defaultBrand — premium Christian streetwear | Store: $storefrontUrl).',
       'PRODUCT CONTEXT (REAL): $productLine.',
-      'MARKET & BUDGET: USA and UK audiences. STRICT ZERO BUDGET — organic strategies only (no paid ads, paid credits, or subscriptions).',
+      'MARKET & BUDGET: USA and UK Christian streetwear audiences. STRICT ZERO BUDGET — organic strategies only (no paid ads, paid credits, or subscriptions).',
       'TOOL EXECUTION ($tool): $toolSpecificGuidance',
       if (prefsBlock.isNotEmpty) 'LEARNED PREFERENCES: $prefsBlock',
       if (verifiedHint != null && verifiedHint.isNotEmpty)

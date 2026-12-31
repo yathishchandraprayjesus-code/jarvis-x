@@ -10,6 +10,7 @@ import 'delegation_engine.dart';
 import 'evolution_engine.dart';
 import 'models.dart';
 import 'native_bridge.dart';
+import 'reminder_engine.dart';
 import 'resource_scheduler.dart';
 
 class ToolDispatchResult {
@@ -46,6 +47,7 @@ class JarvisToolRegistry {
     this.promptEngine,
     this.supervisor,
     this.collaboration,
+    this.reminders,
   });
 
   final JarvisBridge bridge;
@@ -59,6 +61,7 @@ class JarvisToolRegistry {
   final AdaptivePromptEngine? promptEngine;
   final AiSupervisor? supervisor;
   final CollaborationEngine? collaboration;
+  final ReminderEngine? reminders;
 
   String declarationsJson() => jsonEncode(_declarations);
 
@@ -597,6 +600,48 @@ class JarvisToolRegistry {
         'required': ['prompt'],
       },
     },
+    {
+      'name': 'set_reminder',
+      'description': 'Save a timed reminder or recurring scheduled task with missed-task recovery and Keyguard lock-screen awareness.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'title': {'type': 'STRING'},
+          'command': {'type': 'STRING'},
+          'delay_minutes': {'type': 'INTEGER'},
+          'repeat_interval_minutes': {'type': 'INTEGER'},
+        },
+        'required': ['command', 'delay_minutes'],
+      },
+    },
+    {
+      'name': 'list_reminders',
+      'description': 'List pending, deferred, recovered, completed, and failed reminders.',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'cancel_reminder',
+      'description': 'Cancel a saved reminder by ID.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'id': {'type': 'STRING'},
+        },
+        'required': ['id'],
+      },
+    },
+    {
+      'name': 'classify_app_approval',
+      'description': 'Inspect an in-app approval dialog and classify whether it is ROUTINE_SAFE or USER_APPROVAL_REQUIRED (never bypasses OS, auth, financial, or security prompts).',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'app_package': {'type': 'STRING'},
+          'dialog_text': {'type': 'STRING'},
+        },
+        'required': ['dialog_text'],
+      },
+    },
   ];
 
   Future<ToolDispatchResult> dispatch(String name, Map<String, dynamic> args) async {
@@ -673,6 +718,16 @@ class JarvisToolRegistry {
         );
 
       case 'send_prompt_to_ai_app':
+        if (await bridge.isDeviceLocked()) {
+          return const ToolDispatchResult(
+            payload: {
+              'ok': false,
+              'status': 'DEVICE_LOCKED',
+              'reason': 'Phone screen is locked — unlock your device to let JARVIS X operate external AI apps safely.',
+            },
+            statusBadge: 'Phone locked',
+          );
+        }
         final appKey = args['app_key']?.toString() ?? '';
         final rawPrompt = args['prompt']?.toString() ?? '';
         final latestProd = await bridge.getLatestProduct();
@@ -1459,6 +1514,82 @@ class JarvisToolRegistry {
         return ToolDispatchResult(
           payload: stageRes,
           statusBadge: stageRes['ok'] == true ? 'Staged for PC' : 'PC unavailable',
+        );
+
+      case 'set_reminder':
+        if (reminders == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'ReminderEngine unavailable.'},
+          );
+        }
+        final delayMin = ((args['delay_minutes'] as num?)?.toInt() ?? 10).clamp(1, 43200);
+        final cmd = args['command']?.toString() ?? '';
+        final repeatMin = (args['repeat_interval_minutes'] as num?)?.toInt();
+        final item = await reminders!.scheduleReminder(
+          title: args['title']?.toString() ?? cmd,
+          command: cmd,
+          dueAtUtc: DateTime.now().toUtc().add(Duration(minutes: delayMin)),
+          repeatIntervalMinutes: repeatMin != null && repeatMin >= 15 ? repeatMin : null,
+        );
+        return ToolDispatchResult(
+          payload: {
+            'ok': true,
+            'reminder': item.toJson(),
+            'reason': 'Scheduled reminder "${item.title}" in ${delayMin}m.',
+          },
+          statusBadge: 'Reminder set',
+        );
+
+      case 'list_reminders':
+        if (reminders == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'ReminderEngine unavailable.'},
+          );
+        }
+        final list = reminders!.items.map((r) => r.toJson()).toList();
+        final pending = reminders!.pendingItems.length;
+        return ToolDispatchResult(
+          payload: {
+            'ok': true,
+            'count': list.length,
+            'pending_count': pending,
+            'reminders': list,
+            'reason': list.isEmpty
+                ? 'No reminders scheduled yet.'
+                : '$pending pending reminder(s) out of ${list.length} total.',
+          },
+          statusBadge: 'Reminders',
+        );
+
+      case 'cancel_reminder':
+        if (reminders == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'ReminderEngine unavailable.'},
+          );
+        }
+        final cancelled = await reminders!.cancelReminder(args['id']?.toString() ?? '');
+        return ToolDispatchResult(
+          payload: {
+            'ok': cancelled,
+            'reason': cancelled ? 'Reminder cancelled.' : 'Reminder ID not found.',
+          },
+          statusBadge: cancelled ? 'Cancelled' : null,
+        );
+
+      case 'classify_app_approval':
+        final classification = policy.classifyAppApprovalPrompt(
+          appPackage: args['app_package']?.toString() ?? 'unknown',
+          dialogText: args['dialog_text']?.toString() ?? '',
+        );
+        return ToolDispatchResult(
+          payload: {
+            'ok': true,
+            ...classification.toJson(),
+            'reason': '${classification.bucket}: ${classification.reason}',
+          },
+          statusBadge: classification.bucket == 'ROUTINE_SAFE'
+              ? 'Routine OK'
+              : 'User approval',
         );
 
       default:
