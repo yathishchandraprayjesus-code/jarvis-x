@@ -399,11 +399,22 @@ class AdaptivePromptEngine extends ChangeNotifier {
       weaknesses.add('Missing concrete US/UK organic channel or hook guidance.');
     }
 
-    // Policy & zero-budget compliance check.
-    if (lower.contains('fake review') ||
-        lower.contains('buy followers') ||
-        lower.contains('spam dm') ||
-        lower.contains('bulk dm')) {
+    // Policy & zero-budget compliance check (negation-aware so "no fake reviews" isn't penalized).
+    final badEthicsPatterns = [
+      RegExp(r'\bfake review(?:s)?\b', caseSensitive: false),
+      RegExp(r'\bbuy followers\b', caseSensitive: false),
+      RegExp(r'\bspam dm(?:s)?\b', caseSensitive: false),
+      RegExp(r'\bbulk dm(?:s)?\b', caseSensitive: false),
+    ];
+    final hasBadEthics = badEthicsPatterns.any((pattern) {
+      return pattern.allMatches(lower).any((m) {
+        final before = lower.substring((m.start - 18).clamp(0, m.start), m.start);
+        final negated = RegExp(r'\b(no|not|never|avoid|without|zero|don\x27t|skip)\s+$')
+            .hasMatch(before);
+        return !negated;
+      });
+    });
+    if (hasBadEthics) {
       score -= 35;
       weaknesses.add('Violates organic ethics rule (fake reviews / spam / bought followers).');
     }

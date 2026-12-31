@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'adaptive_prompt_engine.dart';
+import 'ai_supervisor.dart';
 import 'authorization_policy.dart';
 import 'business_workspace.dart';
 import 'delegation_engine.dart';
@@ -42,6 +43,7 @@ class JarvisToolRegistry {
     required this.business,
     this.evolution,
     this.promptEngine,
+    this.supervisor,
   });
 
   final JarvisBridge bridge;
@@ -53,6 +55,7 @@ class JarvisToolRegistry {
   final BusinessWorkspace business;
   final EvolutionEngine? evolution;
   final AdaptivePromptEngine? promptEngine;
+  final AiSupervisor? supervisor;
 
   String declarationsJson() => jsonEncode(_declarations);
 
@@ -520,6 +523,39 @@ class JarvisToolRegistry {
         'required': ['note'],
       },
     },
+    {
+      'name': 'supervise_ai_task',
+      'description':
+          'Supervise an AI app task end-to-end: customize prompt, send to primary app (e.g. Muse), inspect actual response, send corrective follow-ups up to 3 rounds, and fail over to alternate capable apps if blocked or weak.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'goal': {'type': 'STRING'},
+          'task_type': {'type': 'STRING'},
+          'primary_app_key': {'type': 'STRING'},
+          'max_rounds': {'type': 'INTEGER'},
+        },
+        'required': ['goal', 'primary_app_key'],
+      },
+    },
+    {
+      'name': 'inspect_creative_export',
+      'description':
+          'Inspect real MediaStore exports with strict file-size and MIME quality gates and report honestly whether pixel-level Screen Vision inspection is available.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'since_epoch_ms': {'type': 'INTEGER'},
+          'expected_kind': {'type': 'STRING', 'description': 'image | video | any'},
+        },
+      },
+    },
+    {
+      'name': 'get_supervisor_report',
+      'description':
+          'Return active supervision transcripts, blockers, and assumptions recorded under the 5-minute no-reply continuation policy.',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
   ];
 
   Future<ToolDispatchResult> dispatch(String name, Map<String, dynamic> args) async {
@@ -649,6 +685,7 @@ class JarvisToolRegistry {
           includeVideo: includeVideo,
           promptEngine: promptEngine,
           evolution: evolution,
+          supervisor: supervisor,
           usePromptRefiner: true,
         );
         return ToolDispatchResult(
@@ -1160,6 +1197,7 @@ class JarvisToolRegistry {
         final cont = await delegation.continueLatestWorkflow(
           promptEngine: promptEngine,
           evolution: evolution,
+          supervisor: supervisor,
         );
         return ToolDispatchResult(
           payload: cont,
@@ -1176,6 +1214,7 @@ class JarvisToolRegistry {
           feedback: args['feedback']?.toString(),
           promptEngine: promptEngine!,
           evolution: evolution,
+          supervisor: supervisor,
           fallbackStorefrontUrl: business.storefrontUrl,
         );
         return ToolDispatchResult(
@@ -1232,6 +1271,93 @@ class JarvisToolRegistry {
                 : 'Saved feedback note for future prompts. You can edit or delete it anytime in Settings.',
           },
           statusBadge: 'Preference saved',
+        );
+
+      case 'supervise_ai_task':
+        if (supervisor == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'AiSupervisor unavailable.'},
+          );
+        }
+        final apps = await bridge.discoverAiApps();
+        final prod = await bridge.getLatestProduct();
+        final prodSummary = prod['ok'] == true
+            ? '${prod['title']} (${prod['price'] ?? ''} ${prod['currency'] ?? ''})'.trim()
+            : null;
+        final supRes = await supervisor!.superviseAiTask(
+          goal: args['goal']?.toString() ?? '',
+          taskType: args['task_type']?.toString() ?? 'research',
+          primaryAppKey: args['primary_app_key']?.toString() ?? 'muse',
+          discoveredApps: apps,
+          productSummary: prodSummary,
+          productTitle: prod['title']?.toString() ?? '',
+          hasRealProductPhoto: prod['local_image_filename']?.toString().isNotEmpty == true,
+          storefrontUrl: business.storefrontUrl,
+          maxRounds: ((args['max_rounds'] as num?)?.toInt() ?? 3).clamp(1, 3),
+        );
+        return ToolDispatchResult(
+          payload: {
+            'ok': supRes.finalOutput.isNotEmpty,
+            ...supRes.toJson(),
+            'captured_response': supRes.finalOutput.isEmpty ? null : supRes.finalOutput,
+            'reason': supRes.summary,
+          },
+          statusBadge: supRes.accepted ? 'Supervised OK' : 'Needs review',
+        );
+
+      case 'inspect_creative_export':
+        if (supervisor == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'AiSupervisor unavailable.'},
+          );
+        }
+        final sinceMs = (args['since_epoch_ms'] as num?)?.toInt() ??
+            (DateTime.now().millisecondsSinceEpoch - 30 * 60 * 1000);
+        final visionStatus = await bridge.getScreenVisionStatus();
+        final aiCfg = await bridge.getAiConfig();
+        final prod = await bridge.getLatestProduct();
+        final inspectRes = await supervisor!.inspectCreativeExport(
+          sinceEpochMs: sinceMs,
+          expectedKind: args['expected_kind']?.toString() ?? 'any',
+          productTitle: prod['title']?.toString() ?? '',
+          visionActive: visionStatus.active,
+          aiConfigured: aiCfg.configured,
+        );
+        if (inspectRes['verified'] == true) {
+          final closed = await scheduler.completeExternalWorkflows(
+            sinceMs,
+            inspectRes['reason']?.toString() ?? 'Verified export.',
+          );
+          await delegation.completeExportSteps(
+            sinceMs,
+            inspectRes['reason']?.toString() ?? 'Verified export.',
+          );
+          inspectRes['closed_tasks'] = closed;
+        }
+        return ToolDispatchResult(
+          payload: inspectRes,
+          statusBadge: inspectRes['verified'] == true
+              ? 'Export verified'
+              : (inspectRes['status'] == 'EXPORT_REJECTED_DEFECTS'
+                  ? 'Export rejected'
+                  : 'No export yet'),
+        );
+
+      case 'get_supervisor_report':
+        if (supervisor == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'AiSupervisor unavailable.'},
+          );
+        }
+        final report = supervisor!.statusReport();
+        return ToolDispatchResult(
+          payload: {
+            ...report,
+            'reason':
+                '${report['total_supervised_runs']} supervised run(s), ${report['accepted_runs']} accepted, '
+                    '${(report['auto_continued_assumptions'] as List).length} auto-continued assumption(s).',
+          },
+          statusBadge: 'Supervisor report',
         );
 
       default:

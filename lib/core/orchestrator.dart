@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'adaptive_prompt_engine.dart';
+import 'ai_supervisor.dart';
 import 'authorization_policy.dart';
 import 'business_workspace.dart';
 import 'delegation_engine.dart';
@@ -19,6 +20,7 @@ import 'tool_registry.dart';
 /// Unifies natural English/Telugu/Tenglish conversation, continuous Voice Call
 /// mode, phone-native AI-to-AI orchestration, GRACE OF LORD autonomous marketing
 /// delegation, AdaptivePromptEngine customization & preference learning,
+/// AiSupervisor multi-round critique/failover & 5m no-reply continuation,
 /// EvolutionEngine self-diagnosis/learning, proactive monitoring, and approvals.
 class AssistantOrchestrator extends ChangeNotifier {
   AssistantOrchestrator({required this.bridge}) {
@@ -28,6 +30,19 @@ class AssistantOrchestrator extends ChangeNotifier {
     business = BusinessWorkspace(bridge);
     evolution = EvolutionEngine(bridge);
     promptEngine = AdaptivePromptEngine(bridge);
+    supervisor = AiSupervisor(
+      bridge: bridge,
+      promptEngine: promptEngine,
+      evolution: evolution,
+    );
+    supervisor.onAutoContinued = (dec) {
+      unawaited(
+        _appendPersistedAssistant(
+          'Auto-continued after 5m no reply (${dec.category}): ${dec.assumptionNote} → ${dec.resolution}',
+          badge: 'Auto-continued',
+        ),
+      );
+    };
     tools = JarvisToolRegistry(
       bridge: bridge,
       scheduler: scheduler,
@@ -36,12 +51,14 @@ class AssistantOrchestrator extends ChangeNotifier {
       business: business,
       evolution: evolution,
       promptEngine: promptEngine,
+      supervisor: supervisor,
     );
     scheduler.addListener(_safeNotify);
     delegation.addListener(_safeNotify);
     business.addListener(_safeNotify);
     evolution.addListener(_safeNotify);
     promptEngine.addListener(_safeNotify);
+    supervisor.addListener(_safeNotify);
     _registerRecoveryHandlers();
   }
 
@@ -93,6 +110,7 @@ class AssistantOrchestrator extends ChangeNotifier {
   late final BusinessWorkspace business;
   late final EvolutionEngine evolution;
   late final AdaptivePromptEngine promptEngine;
+  late final AiSupervisor supervisor;
   late final JarvisToolRegistry tools;
 
   StreamSubscription<Map<String, dynamic>>? _eventSub;
@@ -181,6 +199,7 @@ class AssistantOrchestrator extends ChangeNotifier {
       business.load(),
       evolution.load(),
       promptEngine.load(),
+      supervisor.load(),
     ]);
     _permissions = results[0] as List<PermissionItem>;
     _voice = results[1] as VoiceStatus;
@@ -190,6 +209,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     _resolvedApprovalIds.addAll(results[5] as List<String>);
     _aiApps = results[6] as List<Map<String, dynamic>>;
     _automations = results[7] as List<Map<String, dynamic>>;
+    await supervisor.resolveOverdueDecisions();
     _safeNotify();
   }
 
@@ -263,6 +283,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     _automations = await bridge.listAutomations(limit: 30);
     await policy.load();
     await business.load();
+    await supervisor.resolveOverdueDecisions();
     _safeNotify();
   }
 
@@ -493,6 +514,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     final text = rawText.trim();
     if (text.isEmpty || _busy) return;
 
+    await supervisor.resolvePendingByUser(text);
     await _appendUser(text);
     _busy = true;
     _voice = _voice.copyWith(phase: VoicePhase.thinking, detail: 'Working...');
@@ -1183,6 +1205,8 @@ Saved memories:
 ${memLines.isEmpty ? '(none yet)' : memLines}
 Evolution telemetry & verified workflows:
 ${evolution.toPromptContext()}
+Supervisor history & auto-continued assumptions:
+${supervisor.toPromptContext()}
 ''';
   }
 
@@ -1256,11 +1280,13 @@ ${evolution.toPromptContext()}
     business.removeListener(_safeNotify);
     evolution.removeListener(_safeNotify);
     promptEngine.removeListener(_safeNotify);
+    supervisor.removeListener(_safeNotify);
     scheduler.dispose();
     delegation.dispose();
     business.dispose();
     evolution.dispose();
     promptEngine.dispose();
+    supervisor.dispose();
     super.dispose();
   }
 }

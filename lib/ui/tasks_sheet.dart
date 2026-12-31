@@ -130,6 +130,35 @@ class TasksSheet extends StatelessWidget {
                               ),
                             ),
                         ],
+                        if (orchestrator.supervisor.history.isNotEmpty ||
+                            orchestrator.supervisor.autoAssumptions.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          const Text(
+                            'Supervisor & Assumptions',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: JarvisTheme.accent,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          for (final s in orchestrator.supervisor.history.take(3))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                '• ${s.finalAppKey} (${s.finalScore}/100, ${s.rounds.length}r): ${s.summary}',
+                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+                              ),
+                            ),
+                          for (final d in orchestrator.supervisor.autoAssumptions.take(3))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                '• Auto-continued (${d.category}): ${d.assumptionNote}',
+                                style: const TextStyle(color: JarvisTheme.warning, fontSize: 11),
+                              ),
+                            ),
+                        ],
                       ],
                     ),
                   ),
@@ -254,6 +283,7 @@ class _WorkflowCard extends StatelessWidget {
                     workflow.id,
                     promptEngine: orchestrator.promptEngine,
                     evolution: orchestrator.evolution,
+                    supervisor: orchestrator.supervisor,
                   ),
                   child: const Text('Retry', style: TextStyle(fontSize: 12)),
                 ),

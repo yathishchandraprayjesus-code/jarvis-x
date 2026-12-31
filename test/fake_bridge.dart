@@ -61,6 +61,8 @@ class FakeJarvisBridge implements JarvisBridge {
     'status': 'AUTH_OR_CHECK_REQUIRED',
     'reason': 'Sign-in screen detected in Muse. Sign in manually first.',
   };
+  Map<String, dynamic> Function(String appKey, String prompt)? phoneAiHandler;
+  Map<String, dynamic>? scanExportsOverride;
   Map<String, dynamic> storefrontAuditResult = {
     'ok': true,
     'url': 'https://graceoflord.fourthwall.com',
@@ -334,13 +336,18 @@ class FakeJarvisBridge implements JarvisBridge {
   }
 
   @override
-  Future<Map<String, dynamic>> scanRecentExports(int sinceEpochMs) async => {
-        'ok': true,
-        'count': lastExportCount,
-        'reason': lastExportCount > 0
-            ? 'Verified $lastExportCount newly exported media file(s).'
-            : 'No newly exported media file detected since workflow started.',
-      };
+  Future<Map<String, dynamic>> scanRecentExports(int sinceEpochMs) async {
+    if (scanExportsOverride != null) {
+      return Map<String, dynamic>.from(scanExportsOverride!);
+    }
+    return {
+      'ok': true,
+      'count': lastExportCount,
+      'reason': lastExportCount > 0
+          ? 'Verified $lastExportCount newly exported media file(s).'
+          : 'No newly exported media file detected since workflow started.',
+    };
+  }
 
   @override
   Future<Map<String, dynamic>> fetchProductFromUrl(String url) async => {
@@ -572,6 +579,8 @@ class FakeJarvisBridge implements JarvisBridge {
     bool allowWebFallback = true,
   }) async {
     calls.add('phoneAi:$appKey:$allowWebFallback');
+    final handler = phoneAiHandler;
+    if (handler != null) return handler(appKey, prompt);
     return Map<String, dynamic>.from(phoneAiResult);
   }
 

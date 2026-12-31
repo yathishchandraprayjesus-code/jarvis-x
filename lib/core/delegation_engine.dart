@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'adaptive_prompt_engine.dart';
+import 'ai_supervisor.dart';
 import 'evolution_engine.dart';
 import 'native_bridge.dart';
 
@@ -262,6 +263,7 @@ class DelegationEngine extends ChangeNotifier {
     String id, {
     AdaptivePromptEngine? promptEngine,
     EvolutionEngine? evolution,
+    AiSupervisor? supervisor,
     bool usePromptRefiner = true,
   }) async {
     final existing = _workflows.where((w) => w.id == id).firstOrNull;
@@ -274,6 +276,7 @@ class DelegationEngine extends ChangeNotifier {
       existingId: existing.id,
       promptEngine: promptEngine,
       evolution: evolution,
+      supervisor: supervisor,
       usePromptRefiner: usePromptRefiner,
     );
   }
@@ -282,6 +285,7 @@ class DelegationEngine extends ChangeNotifier {
   Future<Map<String, dynamic>> continueLatestWorkflow({
     AdaptivePromptEngine? promptEngine,
     EvolutionEngine? evolution,
+    AiSupervisor? supervisor,
   }) async {
     final latest = _workflows.firstOrNull;
     if (latest == null) {
@@ -327,6 +331,7 @@ class DelegationEngine extends ChangeNotifier {
       latest.id,
       promptEngine: promptEngine,
       evolution: evolution,
+      supervisor: supervisor,
     );
     return {
       'ok': rerun != null && rerun.stage != DelegationStage.failed,
@@ -340,6 +345,7 @@ class DelegationEngine extends ChangeNotifier {
     String? feedback,
     required AdaptivePromptEngine promptEngine,
     EvolutionEngine? evolution,
+    AiSupervisor? supervisor,
     String? fallbackStorefrontUrl,
   }) async {
     final latest = _workflows.firstOrNull;
@@ -357,6 +363,7 @@ class DelegationEngine extends ChangeNotifier {
       existingId: latest?.id,
       promptEngine: promptEngine,
       evolution: evolution,
+      supervisor: supervisor,
       feedbackCritique: feedback,
       priorWeaknesses: latest?.weaknesses ?? const [],
       usePromptRefiner: true,
@@ -446,6 +453,7 @@ $briefsBlock
     String? existingId,
     AdaptivePromptEngine? promptEngine,
     EvolutionEngine? evolution,
+    AiSupervisor? supervisor,
     String? feedbackCritique,
     List<String> priorWeaknesses = const [],
     bool usePromptRefiner = false,
@@ -551,6 +559,7 @@ $briefsBlock
     final firstTitle = sampled.isNotEmpty ? (sampled.first['title']?.toString() ?? '') : '';
     final imgName = sampled.isNotEmpty ? sampled.first['local_image_filename']?.toString() : null;
     wf = wf.copyWith(productSummary: productSummary);
+    supervisor?.updateSharedContext('latest_product', productSummary);
 
     final evolutionWarn = evolution?.metrics['send_prompt_to_ai_app:muse']?.lastRootCause;
 
@@ -569,6 +578,7 @@ $briefsBlock
     String researchPrompt = researchSpec?.customizedPrompt ??
         'Research organic US and UK customer interests and 3 authentic short-form content concepts for GRACE OF LORD. Real product(s): $productSummary. Store: $effectiveUrl. ZERO budget. No fake reviews or spam.';
     String refinerUsed = '';
+    String refinedContext = '';
 
     // Optional prompt-engineering chain: use installed ChatGPT / Gemini native app to sharpen the prompt first.
     if (usePromptRefiner && researchSpec != null) {
@@ -596,6 +606,7 @@ $briefsBlock
             refinedText.length >= 25) {
           researchSpec = researchSpec.withRefinedPrompt(refinedText, installedRefiner);
           researchPrompt = researchSpec.customizedPrompt;
+          refinedContext = refinedText;
           refinerUsed = installedRefiner;
         }
       }
@@ -604,75 +615,112 @@ $briefsBlock
       wf = wf.copyWith(refinerUsed: refinerUsed);
     }
 
-    // Research step: use native Muse (without hijacking Chrome during batch flow).
-    var museRes = await _bridge.sendPromptToPhoneAiApp(
-      appKey: 'muse',
-      prompt: researchPrompt,
-      timeoutMs: 20_000,
-      allowWebFallback: false,
-    );
-    if (_cancelledIds.contains(wfId)) return wf;
-
-    var captured = museRes['captured_response']?.toString().trim() ?? '';
-    var museCaptured = museRes['ok'] == true &&
-        museRes['status'] == 'RESPONSE_CAPTURED' &&
-        captured.isNotEmpty;
-
+    // Research step: use AiSupervisor multi-round critique + failover when provided.
+    var captured = '';
+    var museCaptured = false;
+    var researchSummary = '';
     int qualityScore = 0;
     List<String> weaknesses = const [];
 
-    if (museCaptured && promptEngine != null && researchSpec != null) {
-      final eval = promptEngine.evaluateOutput(
-        output: captured,
-        promptSpec: researchSpec,
+    if (supervisor != null) {
+      final supRes = await supervisor.superviseAiTask(
+        goal: objective,
+        taskType: objective.toLowerCase().contains('customer') ? 'customer_acquisition' : 'research',
+        primaryAppKey: 'muse',
+        discoveredApps: aiApps,
+        productSummary: productSummary,
         productTitle: firstTitle,
+        hasRealProductPhoto: imgName != null && imgName.isNotEmpty,
+        storefrontUrl: effectiveUrl,
+        priorCrossAppContext: refinedContext.isNotEmpty
+            ? 'Refined brief from $refinerUsed: $refinedContext'
+            : null,
+        feedbackCritique: feedbackCritique,
+        priorWeaknesses: priorWeaknesses,
+        maxRounds: 3,
+        allowFallbackApps: true,
+        sessionId: 'sup_$wfId',
       );
-      qualityScore = eval.score;
-      weaknesses = eval.weaknesses;
-      // Automatic single improvement pass when captured output is weak.
-      if (eval.needsImprovement) {
-        final retrySpec = promptEngine.customizePrompt(
-          rawInstruction: objective,
-          taskType: researchSpec.taskType,
-          targetTool: 'muse',
-          productSummary: productSummary,
-          hasRealProductPhoto: imgName != null && imgName.isNotEmpty,
-          storefrontUrl: effectiveUrl,
-          feedbackCritique: eval.improvementDirective,
-          priorWeaknesses: eval.weaknesses,
+      if (_cancelledIds.contains(wfId)) return wf;
+      captured = supRes.finalOutput;
+      museCaptured = supRes.finalOutput.isNotEmpty;
+      qualityScore = supRes.finalScore;
+      weaknesses = supRes.rounds.isNotEmpty ? supRes.rounds.last.defects : const [];
+      researchSummary =
+          '${supRes.summary}${refinerUsed.isNotEmpty ? ' (prompt refined via $refinerUsed)' : ''}';
+      if (supRes.rounds.isNotEmpty && supRes.rounds.last.promptSent.isNotEmpty) {
+        researchPrompt = supRes.rounds.last.promptSent;
+      }
+    } else {
+      var museRes = await _bridge.sendPromptToPhoneAiApp(
+        appKey: 'muse',
+        prompt: researchPrompt,
+        timeoutMs: 20_000,
+        allowWebFallback: false,
+      );
+      if (_cancelledIds.contains(wfId)) return wf;
+
+      captured = museRes['captured_response']?.toString().trim() ?? '';
+      museCaptured = museRes['ok'] == true &&
+          museRes['status'] == 'RESPONSE_CAPTURED' &&
+          captured.isNotEmpty;
+
+      if (museCaptured && promptEngine != null && researchSpec != null) {
+        final eval = promptEngine.evaluateOutput(
+          output: captured,
+          promptSpec: researchSpec,
+          productTitle: firstTitle,
         );
-        final secondRes = await _bridge.sendPromptToPhoneAiApp(
-          appKey: 'muse',
-          prompt: retrySpec.customizedPrompt,
-          timeoutMs: 20_000,
-          allowWebFallback: false,
-        );
-        if (_cancelledIds.contains(wfId)) return wf;
-        final secondText = secondRes['captured_response']?.toString().trim() ?? '';
-        if (secondRes['ok'] == true &&
-            secondRes['status'] == 'RESPONSE_CAPTURED' &&
-            secondText.isNotEmpty) {
-          final secondEval = promptEngine.evaluateOutput(
-            output: secondText,
-            promptSpec: retrySpec,
-            productTitle: firstTitle,
+        qualityScore = eval.score;
+        weaknesses = eval.weaknesses;
+        if (eval.needsImprovement) {
+          final retrySpec = promptEngine.customizePrompt(
+            rawInstruction: objective,
+            taskType: researchSpec.taskType,
+            targetTool: 'muse',
+            productSummary: productSummary,
+            hasRealProductPhoto: imgName != null && imgName.isNotEmpty,
+            storefrontUrl: effectiveUrl,
+            feedbackCritique: eval.improvementDirective,
+            priorWeaknesses: eval.weaknesses,
           );
-          if (secondEval.score >= eval.score) {
-            museRes = secondRes;
-            captured = secondText;
-            qualityScore = secondEval.score;
-            weaknesses = secondEval.weaknesses;
-            researchPrompt = retrySpec.customizedPrompt;
+          final secondRes = await _bridge.sendPromptToPhoneAiApp(
+            appKey: 'muse',
+            prompt: retrySpec.customizedPrompt,
+            timeoutMs: 20_000,
+            allowWebFallback: false,
+          );
+          if (_cancelledIds.contains(wfId)) return wf;
+          final secondText = secondRes['captured_response']?.toString().trim() ?? '';
+          if (secondRes['ok'] == true &&
+              secondRes['status'] == 'RESPONSE_CAPTURED' &&
+              secondText.isNotEmpty) {
+            final secondEval = promptEngine.evaluateOutput(
+              output: secondText,
+              promptSpec: retrySpec,
+              productTitle: firstTitle,
+            );
+            if (secondEval.score >= eval.score) {
+              museRes = secondRes;
+              captured = secondText;
+              qualityScore = secondEval.score;
+              weaknesses = secondEval.weaknesses;
+              researchPrompt = retrySpec.customizedPrompt;
+            }
           }
         }
+        if (qualityScore >= 65) {
+          await promptEngine.recordVerifiedPattern(
+            taskType: researchSpec.taskType,
+            tool: 'muse',
+            summary: 'Score $qualityScore/100 for $productSummary${refinerUsed.isNotEmpty ? ' (refined via $refinerUsed)' : ''}',
+          );
+        }
       }
-      if (qualityScore >= 65) {
-        await promptEngine.recordVerifiedPattern(
-          taskType: researchSpec.taskType,
-          tool: 'muse',
-          summary: 'Score $qualityScore/100 for $productSummary${refinerUsed.isNotEmpty ? ' (refined via $refinerUsed)' : ''}',
-        );
-      }
+      researchSummary =
+          '${museRes['reason'] ?? 'Muse interaction incomplete.'}'
+          '${refinerUsed.isNotEmpty ? ' (prompt refined via $refinerUsed)' : ''}'
+          '${qualityScore > 0 ? ' [quality $qualityScore/100]' : ''}';
     }
 
     wf = wf.copyWith(qualityScore: qualityScore, weaknesses: weaknesses);
@@ -680,10 +728,7 @@ $briefsBlock
       wf,
       'research',
       status: museCaptured ? 'VERIFIED' : 'WAITING_USER',
-      outputSummary:
-          '${museRes['reason'] ?? 'Muse interaction incomplete.'}'
-          '${refinerUsed.isNotEmpty ? ' (prompt refined via $refinerUsed)' : ''}'
-          '${qualityScore > 0 ? ' [quality $qualityScore/100]' : ''}',
+      outputSummary: researchSummary,
       capturedOutput: captured,
       customizedPrompt: researchPrompt,
       verified: museCaptured,

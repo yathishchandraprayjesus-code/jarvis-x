@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jarvis_x_android/core/ai_supervisor.dart';
 import 'package:jarvis_x_android/core/models.dart';
 import 'package:jarvis_x_android/core/orchestrator.dart';
 import 'package:jarvis_x_android/core/resource_scheduler.dart';
@@ -1023,6 +1024,169 @@ void main() {
 
       await orchestrator.submitUserMessage('Create videos');
       expect(bridge.calls.any((c) => c.startsWith('google_flow:')), isTrue);
+    });
+  });
+
+  group('AiSupervisor multi-round critique, failover, export gate & 5m silence policy', () {
+    test('Critiques weak Muse round 1, sends corrective follow-up, and accepts improved round 2', () async {
+      final seenPrompts = <String>[];
+      var callNum = 0;
+      bridge.phoneAiHandler = (appKey, prompt) {
+        seenPrompts.add(prompt);
+        callNum++;
+        if (callNum == 1) {
+          return {
+            'ok': true,
+            'status': 'RESPONSE_CAPTURED',
+            'captured_response': 'Too short',
+            'reason': 'Captured brief output.',
+          };
+        }
+        return {
+          'ok': true,
+          'status': 'RESPONSE_CAPTURED',
+          'captured_response':
+              '1. US & UK organic Reel hook for Faith Hoodie by GRACE OF LORD showing real fabric texture.\n'
+              '2. Pinterest pin sequence with clean minimal typography and zero paid ads.\n'
+              '3. YouTube Shorts 9:16 story highlighting daily meaning and honest pricing.',
+          'reason': 'Captured detailed output.',
+        };
+      };
+
+      final res = await orchestrator.supervisor.superviseAiTask(
+        goal: 'Create a professional campaign for our hoodie',
+        taskType: 'research',
+        primaryAppKey: 'muse',
+        discoveredApps: bridge.storedAiApps,
+        productSummary: 'Faith Hoodie (45 USD)',
+        productTitle: 'Faith Hoodie',
+        maxRounds: 3,
+      );
+
+      expect(res.accepted, isTrue);
+      expect(res.finalAppKey, 'muse');
+      expect(res.rounds.length, 2);
+      expect(res.rounds.first.supervisorDecision, 'CRITIQUE_RETRY');
+      expect(res.rounds.last.supervisorDecision, 'ACCEPTED');
+      expect(seenPrompts[1], contains('SUPERVISOR CORRECTION'));
+      expect(seenPrompts[1], contains('too short'));
+    });
+
+    test('Fails over immediately from auth-blocked Muse to installed ChatGPT with zero blind looping', () async {
+      bridge.storedAiApps.add({
+        'app_key': 'chatgpt',
+        'display_name': 'ChatGPT',
+        'installed': true,
+        'status': 'INSTALLED',
+      });
+      bridge.phoneAiHandler = (appKey, prompt) {
+        if (appKey == 'muse') {
+          return {
+            'ok': false,
+            'status': 'AUTH_OR_CHECK_REQUIRED',
+            'reason': 'Sign-in screen detected in Muse.',
+          };
+        }
+        return {
+          'ok': true,
+          'status': 'RESPONSE_CAPTURED',
+          'captured_response':
+              '1. US & UK organic TikTok/Reel concept for Faith Hoodie by GRACE OF LORD.\n'
+              '2. Pinterest aesthetic flat-lay with real garment photo.\n'
+              '3. Zero-budget community engagement idea with no fake reviews.',
+          'reason': 'Captured response from ChatGPT.',
+        };
+      };
+
+      final res = await orchestrator.tools.dispatch('supervise_ai_task', {
+        'goal': 'Create a professional campaign for our hoodie',
+        'task_type': 'research',
+        'primary_app_key': 'muse',
+      });
+
+      expect(res.statusBadge, 'Supervised OK');
+      expect(res.payload['final_app_key'], 'chatgpt');
+      expect(bridge.calls.where((c) => c == 'phoneAi:muse:false').length, 1);
+      expect(bridge.calls.where((c) => c == 'phoneAi:chatgpt:false').length, 1);
+    });
+
+    test('Export quality gate rejects corrupt tiny stub and reports honest pixel-check limit for valid file', () async {
+      bridge.scanExportsOverride = {
+        'ok': true,
+        'count': 1,
+        'exports': [
+          {'kind': 'image', 'name': 'broken.png', 'size_bytes': 240, 'mime_type': 'image/png'},
+        ],
+      };
+      final rejected = await orchestrator.tools.dispatch('inspect_creative_export', {
+        'expected_kind': 'image',
+      });
+      expect(rejected.statusBadge, 'Export rejected');
+      expect(rejected.payload['verified'], isFalse);
+
+      bridge.scanExportsOverride = {
+        'ok': true,
+        'count': 1,
+        'exports': [
+          {'kind': 'image', 'name': 'hoodie_ad.png', 'size_bytes': 85400, 'mime_type': 'image/png'},
+        ],
+      };
+      final accepted = await orchestrator.tools.dispatch('inspect_creative_export', {
+        'expected_kind': 'image',
+      });
+      expect(accepted.statusBadge, 'Export verified');
+      expect(accepted.payload['verified'], isTrue);
+      expect(accepted.payload['visual_inspection'], 'METADATA_ONLY_VISUAL_CHECK_UNAVAILABLE');
+    });
+
+    test('5-minute no-reply policy hard-blocks consequential categories and safely auto-continues routine choices', () async {
+      for (final blocked in const ['spending', 'public_post', 'sensitive_message', 'bank_access', 'security_change']) {
+        await expectLater(
+          orchestrator.supervisor.scheduleNoReplyDecision(
+            question: 'Proceed?',
+            category: blocked,
+            safeDefaultAction: 'none',
+            assumptionNote: 'must fail',
+            onProceed: () async {},
+          ),
+          throwsA(isA<StateError>()),
+        );
+      }
+
+      var autoRan = false;
+      final shortSup = AiSupervisor(
+        bridge: bridge,
+        promptEngine: orchestrator.promptEngine,
+        noReplyTimeout: const Duration(milliseconds: 25),
+      );
+      await shortSup.scheduleNoReplyDecision(
+        question: 'Use minimal style for draft?',
+        category: 'routine_choice',
+        safeDefaultAction: 'Applied minimal style',
+        assumptionNote: 'User did not reply; used known minimal preference.',
+        onProceed: () async {
+          autoRan = true;
+        },
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(autoRan, isTrue);
+      expect(shortSup.autoAssumptions.length, 1);
+      expect(shortSup.autoAssumptions.first.resolvedBy, 'AUTO_NO_REPLY');
+
+      var cancelledRan = false;
+      await shortSup.scheduleNoReplyDecision(
+        question: 'Pick Canva?',
+        category: 'tool_selection',
+        safeDefaultAction: 'Use Canva',
+        assumptionNote: 'Default Canva',
+        onProceed: () async {
+          cancelledRan = true;
+        },
+      );
+      await shortSup.resolvePendingByUser('Use Adobe Express');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(cancelledRan, isFalse);
+      shortSup.dispose();
     });
   });
 }
