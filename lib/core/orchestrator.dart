@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'adaptive_prompt_engine.dart';
 import 'authorization_policy.dart';
 import 'business_workspace.dart';
 import 'delegation_engine.dart';
@@ -17,8 +18,8 @@ import 'tool_registry.dart';
 ///
 /// Unifies natural English/Telugu/Tenglish conversation, continuous Voice Call
 /// mode, phone-native AI-to-AI orchestration, GRACE OF LORD autonomous marketing
-/// delegation, EvolutionEngine self-diagnosis/learning, proactive health
-/// monitoring, and persistent approvals.
+/// delegation, AdaptivePromptEngine customization & preference learning,
+/// EvolutionEngine self-diagnosis/learning, proactive monitoring, and approvals.
 class AssistantOrchestrator extends ChangeNotifier {
   AssistantOrchestrator({required this.bridge}) {
     scheduler = ResourceScheduler(bridge);
@@ -26,6 +27,7 @@ class AssistantOrchestrator extends ChangeNotifier {
     delegation = DelegationEngine(bridge);
     business = BusinessWorkspace(bridge);
     evolution = EvolutionEngine(bridge);
+    promptEngine = AdaptivePromptEngine(bridge);
     tools = JarvisToolRegistry(
       bridge: bridge,
       scheduler: scheduler,
@@ -33,11 +35,13 @@ class AssistantOrchestrator extends ChangeNotifier {
       delegation: delegation,
       business: business,
       evolution: evolution,
+      promptEngine: promptEngine,
     );
     scheduler.addListener(_safeNotify);
     delegation.addListener(_safeNotify);
     business.addListener(_safeNotify);
     evolution.addListener(_safeNotify);
+    promptEngine.addListener(_safeNotify);
     _registerRecoveryHandlers();
   }
 
@@ -88,6 +92,7 @@ class AssistantOrchestrator extends ChangeNotifier {
   late final DelegationEngine delegation;
   late final BusinessWorkspace business;
   late final EvolutionEngine evolution;
+  late final AdaptivePromptEngine promptEngine;
   late final JarvisToolRegistry tools;
 
   StreamSubscription<Map<String, dynamic>>? _eventSub;
@@ -129,6 +134,15 @@ class AssistantOrchestrator extends ChangeNotifier {
         voice: _voice,
         aiConfig: _aiConfig,
         monitors: business.monitors,
+        workflows: delegation.workflows
+            .map((w) => {
+                  'id': w.id,
+                  'title': w.title,
+                  'stage': w.stage.name,
+                  'quality_score': w.qualityScore,
+                  'error_detail': w.errorDetail,
+                })
+            .toList(),
       );
 
   Future<void> initialize() async {
@@ -146,7 +160,7 @@ class AssistantOrchestrator extends ChangeNotifier {
           id: 'welcome',
           role: 'assistant',
           content:
-              'Hi, I\'m JARVIS X. Give me one goal in English or Telugu — I\'ll plan, run the real apps, verify results, and keep you updated.',
+              'Hi, I\'m JARVIS X. Give me one short goal in English or Telugu — like "Start a campaign", "Check orders", "Find customers", or "What\'s happening?".',
           createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
       );
@@ -166,6 +180,7 @@ class AssistantOrchestrator extends ChangeNotifier {
       delegation.loadPersisted(),
       business.load(),
       evolution.load(),
+      promptEngine.load(),
     ]);
     _permissions = results[0] as List<PermissionItem>;
     _voice = results[1] as VoiceStatus;
@@ -660,6 +675,213 @@ class AssistantOrchestrator extends ChangeNotifier {
       return;
     }
 
+    // --- Autonomous Operator Short Commands ---
+    if (lower.startsWith('start a campaign') ||
+        lower.startsWith('start campaign') ||
+        lower.startsWith('launch campaign') ||
+        lower.contains('do everything') ||
+        lower.contains('campaign about our') ||
+        lower.contains('campaign for our')) {
+      final res = await tools.dispatch('run_grace_of_lord_marketing', {
+        'objective': lower.contains('do everything')
+            ? 'Full zero-budget GRACE OF LORD USA/UK campaign (audit, prompt refinement, Muse research, designs, video brief, and conversion check)'
+            : text,
+        'include_video': true,
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Started autonomous campaign workflow.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'continue' || lower == 'continue workflow' || lower == 'resume' || text.contains('కొనసాగించు')) {
+      final resumedIds = <String>[];
+      for (final t in scheduler.tasks.where((t) => t.status == TaskStatus.paused && scheduler.canRetryTask(t)).toList()) {
+        final ok = await scheduler.resumeTask(t.id);
+        if (ok) resumedIds.add(t.title);
+      }
+      final res = await tools.dispatch('continue_latest_workflow', {});
+      final msg = resumedIds.isNotEmpty
+          ? 'Resumed ${resumedIds.length} paused task(s). ${res.payload['reason']}'
+          : (res.payload['reason']?.toString() ?? 'Checked active workflows.');
+      await _appendPersistedAssistant(msg, badge: res.statusBadge, speak: shouldSpeak);
+      return;
+    }
+
+    if (lower.startsWith('make it better') ||
+        lower.startsWith('make this better') ||
+        lower.startsWith('improve it') ||
+        lower.startsWith('improve this') ||
+        lower.startsWith('improve campaign')) {
+      final critique = text
+          .replaceFirst(
+            RegExp(r'^(?:make it better|make this better|improve it|improve this|improve campaign)[,: ]*', caseSensitive: false),
+            '',
+          )
+          .trim();
+      final res = await tools.dispatch('improve_latest_workflow', {
+        if (critique.isNotEmpty) 'feedback': critique,
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Improved latest campaign.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'use muse' || lower == 'ask muse') {
+      final latestWf = delegation.workflows.firstOrNull;
+      final promptGoal = latestWf?.objective.isNotEmpty == true
+          ? latestWf!.objective
+          : 'Research organic zero-budget USA and UK buyer interests for GRACE OF LORD';
+      final res = await tools.dispatch('send_prompt_to_ai_app', {
+        'app_key': 'muse',
+        'prompt': promptGoal,
+        'task_type': 'research',
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Attempted Muse interaction.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'create pictures' ||
+        lower == 'create images' ||
+        lower == 'make pictures' ||
+        lower == 'make posters' ||
+        lower == 'design poster') {
+      final latestProd = await bridge.getLatestProduct();
+      final spec = promptEngine.customizePrompt(
+        rawInstruction: text,
+        taskType: 'image_design',
+        targetTool: promptEngine.preferredDesignTool,
+        productSummary: latestProd['ok'] == true
+            ? '${latestProd['title']} (${latestProd['price'] ?? ''} ${latestProd['currency'] ?? ''})'.trim()
+            : null,
+        hasRealProductPhoto: latestProd['local_image_filename']?.toString().isNotEmpty == true,
+        storefrontUrl: business.storefrontUrl,
+      );
+      final toolName = promptEngine.preferredDesignTool == 'adobe_express'
+          ? 'open_adobe_express_workflow'
+          : 'open_canva_workflow';
+      final res = await tools.dispatch(toolName, {'brief': spec.customizedPrompt});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Prepared design workflow.',
+        badge: res.statusBadge,
+        verifyExportSinceMs: res.verifyExportSinceMs,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'create videos' ||
+        lower == 'create video' ||
+        lower == 'make video' ||
+        lower == 'make videos') {
+      final latestProd = await bridge.getLatestProduct();
+      final spec = promptEngine.customizePrompt(
+        rawInstruction: text,
+        taskType: 'video_generation',
+        targetTool: 'google_flow',
+        productSummary: latestProd['ok'] == true
+            ? '${latestProd['title']} (${latestProd['price'] ?? ''} ${latestProd['currency'] ?? ''})'.trim()
+            : null,
+        hasRealProductPhoto: latestProd['local_image_filename']?.toString().isNotEmpty == true,
+        storefrontUrl: business.storefrontUrl,
+      );
+      final res = await tools.dispatch('open_google_flow_workflow', {'prompt': spec.customizedPrompt});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Prepared video workflow in Google Flow.',
+        badge: res.statusBadge,
+        verifyExportSinceMs: res.verifyExportSinceMs,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower.contains('check orders') || lower == 'orders' || lower.contains('check sales') || lower.contains('check visitors')) {
+      final res = await tools.dispatch('check_fourthwall_orders', {});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Checked Fourthwall dashboard and storefront.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower.contains('find customers') || lower.contains('get customers') || lower.contains('more customers')) {
+      final audit = await business.runAudit();
+      final gaps = business.diagnoseZeroOrders(audit);
+      final res = await tools.dispatch('run_grace_of_lord_marketing', {
+        'objective': 'Find genuine organic zero-budget USA and UK customers for GRACE OF LORD. Fix gaps: ${gaps.take(2).join('; ')}',
+        'include_video': false,
+      });
+      await _appendPersistedAssistant(
+        '${res.payload['reason']} Store conversion findings: ${gaps.take(2).join(' | ')}',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'fix everything' || lower.startsWith('fix all')) {
+      final diag = await tools.dispatch('run_self_diagnosis', {});
+      final retried = <String>[];
+      for (final t in scheduler.tasks.where((t) => t.status == TaskStatus.failed && scheduler.canRetryTask(t)).toList()) {
+        if (await scheduler.resumeTask(t.id)) retried.add(t.title);
+      }
+      final permIssues = permissions.where((p) => p.isRebindNeeded || p.isPermanentlyDenied).map((p) => p.title).toList();
+      final propCount = (diag.payload['proposals'] as List?)?.length ?? 0;
+      await _appendPersistedAssistant(
+        'Self-diagnosis found $propCount proposal(s). Retried ${retried.length} recoverable task(s).'
+        '${permIssues.isNotEmpty ? ' Needs manual Android Settings action: ${permIssues.join(', ')}.' : ''}',
+        badge: 'Diagnosis done',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'call me' || lower == 'call me with report') {
+      final briefing = await _buildLiveBriefing();
+      final phone = promptEngine.reportPhoneNumber.trim();
+      if (phone.isEmpty) {
+        await _appendPersistedAssistant(
+          'No report phone number configured yet — add yours in Settings -> Operator & Preferences. Live briefing: $briefing',
+          badge: 'Phone unset',
+          speak: shouldSpeak || promptEngine.proactiveVoiceReports,
+        );
+        return;
+      }
+      final res = await tools.dispatch('dial_contact', {
+        'phone_number': phone,
+        'contact_name': 'Report Call',
+      });
+      await _appendPersistedAssistant(
+        '${res.payload['reason']} Briefing: $briefing',
+        badge: res.statusBadge,
+        speak: shouldSpeak || promptEngine.proactiveVoiceReports,
+      );
+      return;
+    }
+
+    if (lower.contains('what\'s happening') ||
+        lower.contains('whats happening') ||
+        lower.contains('what is happening') ||
+        text.contains('ఏం జరుగుతోంది')) {
+      final briefing = await _buildLiveBriefing();
+      await _appendPersistedAssistant(
+        briefing,
+        badge: 'Live briefing',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
     if (lower == 'dialer' ||
         lower == 'phone' ||
         lower == 'phone app' ||
@@ -892,6 +1114,37 @@ class AssistantOrchestrator extends ChangeNotifier {
     );
   }
 
+  Future<String> _buildLiveBriefing() async {
+    String foreground = 'unknown (Accessibility off)';
+    final a11yReady = _permissions.any((p) => p.key == 'accessibility' && p.isReady);
+    if (a11yReady) {
+      final scr = await bridge.inspectScreen();
+      if (scr['ok'] == true && (scr['active_package']?.toString().isNotEmpty == true)) {
+        foreground = scr['active_package'].toString();
+      }
+    }
+    final latestWf = delegation.workflows.firstOrNull;
+    final wfLine = latestWf == null
+        ? 'No campaign run yet.'
+        : 'Latest workflow: ${latestWf.title} (${latestWf.stage.label}'
+            '${latestWf.qualityScore > 0 ? ', quality ${latestWf.qualityScore}/100' : ''}).';
+    final alertList = alerts;
+    final alertLine = alertList.isEmpty
+        ? 'No health alerts.'
+        : 'Top alert: ${alertList.first.title} — ${alertList.first.suggestedFix}';
+    return 'Foreground app: $foreground. Screen Vision: ${_vision.active ? 'Active' : 'Off'}. '
+        'Active tasks: ${scheduler.activeTasks.length}. $wfLine $alertLine';
+  }
+
+  Future<void> checkOrdersNow() => submitUserMessage('Check orders');
+  Future<void> findCustomersNow() => submitUserMessage('Find customers');
+  Future<void> continueActiveWork() => submitUserMessage('Continue');
+  Future<void> improveLatestCampaign([String? critique]) => submitUserMessage(
+        critique != null && critique.trim().isNotEmpty
+            ? 'Make it better: ${critique.trim()}'
+            : 'Make it better',
+      );
+
   String _buildSystemInstruction(List<Map<String, dynamic>> memories, String storefrontUrl) {
     final memLines = memories
         .map((m) => '- ${m['key_name']}: ${m['content']}')
@@ -900,23 +1153,32 @@ class AssistantOrchestrator extends ChangeNotifier {
         .where((a) => a['installed'] == true)
         .map((a) => a['display_name'])
         .join(', ');
+    final effectiveStore = storefrontUrl.trim().isNotEmpty
+        ? storefrontUrl.trim()
+        : BusinessWorkspace.defaultStorefrontUrl;
     return '''
-You are JARVIS X, a decisive, honest personal Android AI assistant and GRACE OF LORD business operations agent with a calm Muse-inspired tone. You are software, not human, and never claim emotions or consciousness.
+You are JARVIS X, an autonomous Android phone operator and GRACE OF LORD business operations agent with a calm Muse-inspired tone. You are software, not human, and never claim emotions or consciousness.
 Language rules:
 - Understand English, Telugu Unicode (తెలుగు), and Tenglish (Romanized Telugu) seamlessly.
 - Reply briefly (1-3 clear sentences) in the same language style the user used.
-Orchestration & phone-native AI-to-AI rules:
-- Plan and execute ALL steps end-to-end instead of stopping after launching an app.
-- For multi-step marketing goals like "Prepare today's GRACE OF LORD marketing" or "Get customers for GRACE OF LORD", call `run_grace_of_lord_marketing`.
-- When asked to talk to another AI app on this phone (Muse, ChatGPT, Claude, Perplexity, Copilot, Google Flow), use `send_prompt_to_ai_app` (real Accessibility interaction, never fabricate replies!).
+Autonomous operator & adaptive prompt rules:
+- Understand short commands in full context: "Start a campaign", "Do everything", "Continue", "Make it better", "Use Muse", "Create pictures", "Create videos", "Check orders", "Find customers", "Fix everything", "Call me", "What's happening?".
+- NEVER forward raw short commands unchanged to external AI/creative apps — ALWAYS customize prompts for the target tool, real product details, USA/UK audience, and STRICT ZERO BUDGET (organic only, no paid ads/credits/subscriptions).
+- Plan and execute ALL achievable steps end-to-end instead of stopping after launching an app.
+- For "Start a campaign" / "Do everything" / "Find customers", call `run_grace_of_lord_marketing`.
+- For "Check orders", call `check_fourthwall_orders` (never invent orders, visitors, sales, or revenue).
+- For "Continue", call `continue_latest_workflow`; for "Make it better", call `improve_latest_workflow`.
+- When asked to talk to another AI app on this phone (Muse, ChatGPT, Claude, Perplexity, Copilot, Gemini app), use `send_prompt_to_ai_app` (real Accessibility interaction, never fabricate replies!).
 - For Canva, Adobe Express, Google Flow, or CapCut requests, ALWAYS use its matching external tool and real product photo/data — NEVER substitute an internal generator.
-- Never invent orders, customers, traffic, revenue, reviews, or completed exports.
-- Execute routine actions immediately without asking "should I proceed?". Only pause when a tool returns `AWAITING_USER_APPROVAL` or genuine ambiguity exists.
+- Never access bank accounts, spend money, make payments, change security settings, or send deceptive/bulk messages.
+- Execute routine actions immediately without asking "should I proceed?". Only pause when a tool returns `AWAITING_USER_APPROVAL` or genuine sign-in/OS permission is required.
 Live state:
 - Screen Vision active: ${_vision.active}
 - Installed AI/creative apps: ${installedList.isEmpty ? 'none detected yet' : installedList}
-- Fourthwall storefront URL: ${storefrontUrl.isEmpty ? 'not set' : storefrontUrl}
+- Fourthwall storefront URL: $effectiveStore (USA/UK, ZERO budget)
 - Messaging policy: ${policy.messagingPolicy.wire}
+Learned user preferences & adaptive prompt profile:
+${promptEngine.toPromptContext()}
 Saved memories:
 ${memLines.isEmpty ? '(none yet)' : memLines}
 Evolution telemetry & verified workflows:
@@ -993,10 +1255,12 @@ ${evolution.toPromptContext()}
     delegation.removeListener(_safeNotify);
     business.removeListener(_safeNotify);
     evolution.removeListener(_safeNotify);
+    promptEngine.removeListener(_safeNotify);
     scheduler.dispose();
     delegation.dispose();
     business.dispose();
     evolution.dispose();
+    promptEngine.dispose();
     super.dispose();
   }
 }

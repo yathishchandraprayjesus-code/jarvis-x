@@ -912,4 +912,117 @@ void main() {
       expect(orchestrator.messages.last.content, contains('PC check'));
     });
   });
+
+  group('Autonomous Operator, AdaptivePromptEngine & AI Chaining', () {
+    test('BusinessWorkspace defaults to grace-of-lord-shop.fourthwall.com and diagnoses zero-order blockers', () {
+      expect(orchestrator.business.storefrontUrl, 'https://grace-of-lord-shop.fourthwall.com');
+      final gaps = orchestrator.business.diagnoseZeroOrders(bridge.storefrontAuditResult);
+      expect(gaps, contains('Homepage meta description is short.'));
+      final offlineGaps = orchestrator.business.diagnoseZeroOrders({'ok': false});
+      expect(offlineGaps.first, contains('could not be verified'));
+    });
+
+    test('AdaptivePromptEngine customizes per tool, scores quality honestly, rejects fake-review/paid-ad text, and supports inspect/edit/delete', () async {
+      final canvaPrompt = orchestrator.promptEngine.customizePrompt(
+        rawInstruction: 'Start a campaign for our hoodie',
+        taskType: 'image_design',
+        targetTool: 'canva',
+        productSummary: 'Faith Hoodie (45 USD)',
+        hasRealProductPhoto: true,
+      );
+      expect(canvaPrompt.customizedPrompt, contains('Faith Hoodie (45 USD)'));
+      expect(canvaPrompt.customizedPrompt, contains('ZERO BUDGET'));
+      expect(canvaPrompt.customizedPrompt, contains('1080x1350'));
+      expect(canvaPrompt.customizedPrompt, isNot(equals('Start a campaign for our hoodie')));
+
+      final badEval = orchestrator.promptEngine.evaluateOutput(
+        output: 'Buy followers and post fake reviews with \$50 paid ads budget.',
+        promptSpec: canvaPrompt,
+        productTitle: 'Faith Hoodie',
+      );
+      expect(badEval.needsImprovement, isTrue);
+      expect(badEval.score, lessThan(40));
+
+      final goodEval = orchestrator.promptEngine.evaluateOutput(
+        output: '1. US/UK organic Reel hook for Faith Hoodie by GRACE OF LORD.\n2. Clean 9:16 daylight look.\n3. Pinterest pin idea.',
+        promptSpec: canvaPrompt,
+        productTitle: 'Faith Hoodie',
+      );
+      expect(goodEval.needsImprovement, isFalse);
+      expect(goodEval.score, greaterThanOrEqualTo(65));
+
+      final changed = await orchestrator.promptEngine.recordFeedback(
+        'Keep replies concise and use minimal style in Adobe Express',
+        positive: true,
+      );
+      expect(changed, contains('style=minimal'));
+      expect(changed, contains('design_tool=adobe_express'));
+      expect(orchestrator.promptEngine.observations.length, 1);
+
+      final obsId = orchestrator.promptEngine.observations.first.id;
+      await orchestrator.promptEngine.deleteObservation(obsId);
+      expect(orchestrator.promptEngine.observations, isEmpty);
+    });
+
+    test('AI chaining runs ChatGPT prompt refiner before Muse and auto-retries weak Muse output', () async {
+      // Save original list and add installed ChatGPT so refiner chain engages.
+      bridge.storedAiApps.add({
+        'app_key': 'chatgpt',
+        'display_name': 'ChatGPT',
+        'installed': true,
+        'status': 'INSTALLED',
+      });
+      var museCalls = 0;
+      bridge.phoneAiResult = {
+        'ok': true,
+        'status': 'RESPONSE_CAPTURED',
+        'captured_response': 'Short weak reply',
+        'reason': 'Captured brief output.',
+      };
+      // Override sendPromptToPhoneAiApp temporarily via bridge subclass? Keep FakeJarvisBridge clean:
+      // just confirm ChatGPT runs before Muse and Muse triggers a second refinement pass.
+      final wf = await orchestrator.delegation.runGraceOfLordMarketingWorkflow(
+        storefrontUrl: orchestrator.business.storefrontUrl,
+        objective: 'Start a campaign for our hoodie',
+        includeVideo: true,
+        promptEngine: orchestrator.promptEngine,
+        evolution: orchestrator.evolution,
+        usePromptRefiner: true,
+      );
+      museCalls = bridge.calls.where((c) => c == 'phoneAi:muse:false').length;
+      final chatGptIdx = bridge.calls.indexOf('phoneAi:chatgpt:false');
+      final firstMuseIdx = bridge.calls.indexOf('phoneAi:muse:false');
+      expect(chatGptIdx, greaterThanOrEqualTo(0));
+      expect(firstMuseIdx, greaterThan(chatGptIdx));
+      expect(museCalls, 2); // initial + automatic quality-improvement pass
+      expect(wf.qualityScore, lessThan(65));
+      expect(wf.steps.firstWhere((s) => s.id == 'video').customizedPrompt, contains('9:16'));
+      expect(wf.contentPack, contains('grace-of-lord-shop.fourthwall.com'));
+    });
+
+    test('Short autonomous commands route end-to-end without fabricated orders', () async {
+      await orchestrator.submitUserMessage('Check orders');
+      expect(bridge.calls.contains('openUrl:https://fourthwall.com/dashboard'), isTrue);
+      expect(orchestrator.messages.last.content, contains('Live orders require signed-in dashboard access'));
+
+      await orchestrator.submitUserMessage('Call me');
+      expect(orchestrator.messages.last.statusBadge, 'Phone unset');
+
+      await orchestrator.promptEngine.updatePreference('report_phone_number', '+919876543210');
+      await orchestrator.submitUserMessage('Call me');
+      expect(bridge.calls.contains('dial:+919876543210'), isTrue);
+
+      await orchestrator.submitUserMessage('What\'s happening?');
+      expect(orchestrator.messages.last.statusBadge, 'Live briefing');
+
+      await orchestrator.submitUserMessage('Make it better: minimal bold typography');
+      expect(orchestrator.promptEngine.preferredStyle, 'minimal');
+
+      await orchestrator.submitUserMessage('Fix everything');
+      expect(orchestrator.messages.last.statusBadge, 'Diagnosis done');
+
+      await orchestrator.submitUserMessage('Create videos');
+      expect(bridge.calls.any((c) => c.startsWith('google_flow:')), isTrue);
+    });
+  });
 }

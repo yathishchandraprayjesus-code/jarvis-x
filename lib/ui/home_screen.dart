@@ -178,10 +178,10 @@ class _HomeScreenState extends State<HomeScreen> {
                           runSpacing: 8,
                           children: [
                             for (final prompt in const [
-                              'Check status',
-                              'Open Canva',
-                              'Open Muse',
-                              'Scroll down',
+                              'Start a campaign',
+                              'What\'s happening?',
+                              'Check orders',
+                              'Find customers',
                             ])
                               ActionChip(
                                 label: Text(prompt, style: const TextStyle(fontSize: 12)),

@@ -209,6 +209,7 @@ class MainActivity : FlutterActivity() {
             "launchMuseWorkflow" -> runAsync(result) { apps.launchMuseWorkflow(call.argument<String>("prompt")) }
             "openApp" -> runAsync(result) { apps.openApp(call.argument<String>("name").orEmpty()) }
             "searchWeb" -> runAsync(result) { apps.searchWeb(call.argument<String>("query").orEmpty()) }
+            "openHttpsUrl" -> runAsync(result) { apps.openHttpsUrl(call.argument<String>("url").orEmpty()) }
             "playMedia" -> runAsync(result) { apps.playMediaSearch(call.argument<String>("query").orEmpty()) }
             "getLatestProduct" -> runAsync(result) { apps.getLatestProduct() }
             "resolveContacts" -> runAsync(result) { apps.resolveContacts(call.argument<String>("query").orEmpty()) }

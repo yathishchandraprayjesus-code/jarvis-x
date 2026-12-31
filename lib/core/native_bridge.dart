@@ -40,6 +40,7 @@ abstract class JarvisBridge {
   Future<Map<String, dynamic>> launchMuseWorkflow({String? prompt});
   Future<Map<String, dynamic>> openApp(String name);
   Future<Map<String, dynamic>> searchWeb(String query);
+  Future<Map<String, dynamic>> openHttpsUrl(String url);
   Future<Map<String, dynamic>> playMedia(String query);
   Future<Map<String, dynamic>> getLatestProduct();
   Future<Map<String, dynamic>> resolveContacts(String query);
@@ -318,6 +319,10 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   @override
   Future<Map<String, dynamic>> searchWeb(String query) =>
       _invokeMap('searchWeb', {'query': query});
+
+  @override
+  Future<Map<String, dynamic>> openHttpsUrl(String url) =>
+      _invokeMap('openHttpsUrl', {'url': url});
 
   @override
   Future<Map<String, dynamic>> playMedia(String query) =>

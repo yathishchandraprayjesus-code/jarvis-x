@@ -15,7 +15,7 @@ void main() {
     expect(find.text('JARVIS X'), findsOneWidget);
     expect(find.text('Vision'), findsOneWidget);
     expect(find.text('Tasks'), findsOneWidget);
-    expect(find.text('Open Muse'), findsOneWidget);
+    expect(find.text('Start a campaign'), findsOneWidget);
     expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.tune_rounded));
@@ -74,6 +74,16 @@ void main() {
     expect(find.text('Diagnose'), findsOneWidget);
     expect(find.text('Checkpoint'), findsOneWidget);
 
+    await tester.scrollUntilVisible(
+      find.text('Save Preferences'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(find.text('Operator & Learned Preferences'), findsOneWidget);
+
     Navigator.of(tester.element(find.byType(BottomSheet))).pop();
     await tester.pumpAndSettle();
 
@@ -82,7 +92,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('GRACE OF LORD'), findsOneWidget);
     expect(find.text('Save & Audit'), findsOneWidget);
-    expect(find.text('Run Marketing'), findsOneWidget);
+    expect(find.text('Start Campaign'), findsOneWidget);
+    expect(find.text('Check Orders'), findsOneWidget);
+    expect(find.text('Find Customers'), findsOneWidget);
   });
 
   testWidgets('TasksSheet renders persisted delegated workflows and recoverable Retry action', (tester) async {
@@ -113,6 +125,8 @@ void main() {
     expect(find.text('Workflows'), findsOneWidget);
     expect(find.text('GRACE OF LORD Marketing'), findsOneWidget);
     expect(find.text('Working'), findsOneWidget);
+    expect(find.text('Continue'), findsOneWidget);
+    expect(find.text('Improve'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
     expect(find.text('Automations'), findsOneWidget);
   });

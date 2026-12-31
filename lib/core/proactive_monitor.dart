@@ -26,6 +26,7 @@ class ProactiveMonitor {
     required VoiceStatus voice,
     required AiConfigStatus aiConfig,
     required List<Map<String, dynamic>> monitors,
+    List<Map<String, dynamic>> workflows = const [],
     DateTime? now,
   }) {
     final alerts = <ProactiveAlert>[];
@@ -114,6 +115,35 @@ class ProactiveMonitor {
             severity: 'error',
           ),
         );
+      }
+    }
+
+    for (final wf in workflows.take(2)) {
+      final stage = wf['stage']?.toString().toLowerCase() ?? '';
+      final title = wf['title']?.toString() ?? 'Campaign';
+      final score = (wf['quality_score'] as num?)?.toInt() ?? 0;
+      if (stage == 'failed') {
+        alerts.add(
+          ProactiveAlert(
+            id: 'wf_fail_${wf['id']}',
+            title: '$title needs recovery',
+            detail: wf['error_detail']?.toString() ?? 'Workflow failed.',
+            suggestedFix: 'Say "Continue" or open Tasks to retry.',
+            severity: 'warning',
+          ),
+        );
+        break;
+      } else if (stage == 'working' && score > 0 && score < 65) {
+        alerts.add(
+          ProactiveAlert(
+            id: 'wf_improve_${wf['id']}',
+            title: '$title output quality is low ($score/100)',
+            detail: 'Review weaknesses in Tasks or Business.',
+            suggestedFix: 'Say "Make it better" for a refined pass.',
+            severity: 'info',
+          ),
+        );
+        break;
       }
     }
 

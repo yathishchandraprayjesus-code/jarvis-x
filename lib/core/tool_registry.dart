@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'adaptive_prompt_engine.dart';
 import 'authorization_policy.dart';
 import 'business_workspace.dart';
 import 'delegation_engine.dart';
@@ -40,6 +41,7 @@ class JarvisToolRegistry {
     required this.delegation,
     required this.business,
     this.evolution,
+    this.promptEngine,
   });
 
   final JarvisBridge bridge;
@@ -50,6 +52,7 @@ class JarvisToolRegistry {
   final DelegationEngine delegation;
   final BusinessWorkspace business;
   final EvolutionEngine? evolution;
+  final AdaptivePromptEngine? promptEngine;
 
   String declarationsJson() => jsonEncode(_declarations);
 
@@ -471,9 +474,86 @@ class JarvisToolRegistry {
         'required': ['steps_json'],
       },
     },
+    {
+      'name': 'check_fourthwall_orders',
+      'description':
+          'Open the official Fourthwall dashboard in Chrome to inspect visible authorized orders/visitors via Accessibility (never invents orders) and combine with a factual public storefront audit.',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'continue_latest_workflow',
+      'description': 'Continue the most recent waiting, paused, or failed autonomous campaign workflow (checks real exports or retries cleanly).',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'improve_latest_workflow',
+      'description': 'Improve the latest campaign/workflow output using recorded weaknesses and optional user critique ("Make it better").',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'feedback': {'type': 'STRING'},
+        },
+      },
+    },
+    {
+      'name': 'customize_prompt',
+      'description': 'Transform a short user instruction into a task-specific, tool-tailored brief with zero-budget US/UK rules and quality criteria.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'instruction': {'type': 'STRING'},
+          'task_type': {'type': 'STRING'},
+          'target_tool': {'type': 'STRING'},
+        },
+        'required': ['instruction', 'target_tool'],
+      },
+    },
+    {
+      'name': 'record_user_preference',
+      'description': 'Save real user feedback or creative/communication preference (inspectable and deletable by the user).',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'note': {'type': 'STRING'},
+          'positive': {'type': 'BOOLEAN'},
+        },
+        'required': ['note'],
+      },
+    },
   ];
 
   Future<ToolDispatchResult> dispatch(String name, Map<String, dynamic> args) async {
+    final sw = Stopwatch()..start();
+    final result = await _dispatchInner(name, args);
+    sw.stop();
+    if (evolution != null &&
+        name != 'run_self_diagnosis' &&
+        name != 'create_evolution_checkpoint' &&
+        name != 'compare_evolution_checkpoint' &&
+        name != 'rollback_evolution_checkpoint') {
+      final ok = result.payload['ok'] != false;
+      final appKey = args['app_key']?.toString();
+      final status = result.payload['status']?.toString() ?? result.statusBadge ?? '';
+      final errCode = result.payload['error_code']?.toString() ?? (!ok ? status : '');
+      final rootCause = !ok ? (result.payload['reason']?.toString() ?? '') : '';
+      final verified = result.payload['verified'] == true ||
+          result.payload['verified_sent'] == true ||
+          status == 'RESPONSE_CAPTURED';
+      await evolution!.recordToolRun(
+        toolName: name,
+        appKey: appKey,
+        ok: ok,
+        durationMs: sw.elapsedMilliseconds,
+        status: status,
+        errorCode: errCode,
+        rootCause: rootCause,
+        verified: verified,
+      );
+    }
+    return result;
+  }
+
+  Future<ToolDispatchResult> _dispatchInner(String name, Map<String, dynamic> args) async {
     switch (name) {
       case 'get_device_status':
         final perms = await bridge.getPermissionsSnapshot();
@@ -517,12 +597,40 @@ class JarvisToolRegistry {
 
       case 'send_prompt_to_ai_app':
         final appKey = args['app_key']?.toString() ?? '';
-        final prompt = args['prompt']?.toString() ?? '';
-        final res = await bridge.sendPromptToPhoneAiApp(appKey: appKey, prompt: prompt);
+        final rawPrompt = args['prompt']?.toString() ?? '';
+        final latestProd = await bridge.getLatestProduct();
+        final prodSummary = latestProd['ok'] == true
+            ? '${latestProd['title']} (${latestProd['price'] ?? ''} ${latestProd['currency'] ?? ''})'.trim()
+            : null;
+        final spec = (promptEngine != null && args['skip_customize'] != true && rawPrompt.length < 220)
+            ? promptEngine!.customizePrompt(
+                rawInstruction: rawPrompt,
+                taskType: args['task_type']?.toString() ?? 'research',
+                targetTool: appKey,
+                productSummary: prodSummary,
+                hasRealProductPhoto: latestProd['local_image_filename']?.toString().isNotEmpty == true,
+                storefrontUrl: business.storefrontUrl,
+                evolutionWarning: evolution?.metrics['send_prompt_to_ai_app:$appKey']?.lastRootCause,
+              )
+            : null;
+        final finalPrompt = spec?.customizedPrompt ?? rawPrompt;
+        final res = await bridge.sendPromptToPhoneAiApp(appKey: appKey, prompt: finalPrompt);
         final status = res['status']?.toString() ?? '';
+        final capturedText = res['captured_response']?.toString() ?? '';
+        final eval = (spec != null && status == 'RESPONSE_CAPTURED' && capturedText.isNotEmpty)
+            ? promptEngine!.evaluateOutput(
+                output: capturedText,
+                promptSpec: spec,
+                productTitle: latestProd['title']?.toString() ?? '',
+              )
+            : null;
         await bridge.insertAuditLog('ai_to_ai.$appKey', 'phone_native_bridge', status);
         return ToolDispatchResult(
-          payload: res,
+          payload: {
+            ...res,
+            if (spec != null) 'customized_prompt': spec.customizedPrompt,
+            if (eval != null) 'quality_evaluation': eval.toJson(),
+          },
           statusBadge: switch (status) {
             'RESPONSE_CAPTURED' => 'Response captured',
             'AUTH_OR_CHECK_REQUIRED' => 'Sign-in required',
@@ -539,12 +647,17 @@ class JarvisToolRegistry {
           storefrontUrl: business.storefrontUrl,
           objective: objective,
           includeVideo: includeVideo,
+          promptEngine: promptEngine,
+          evolution: evolution,
+          usePromptRefiner: true,
         );
         return ToolDispatchResult(
           payload: {
             'ok': wf.stage != DelegationStage.failed,
             'workflow_id': wf.id,
             'stage': wf.stage.name,
+            'quality_score': wf.qualityScore,
+            'refiner_used': wf.refinerUsed,
             'review_summary': wf.reviewSummary,
             'steps': wf.steps.map((s) => s.toJson()).toList(),
             'reason': 'GRACE OF LORD workflow (${wf.stage.label}): ${wf.reviewSummary}',
@@ -1002,6 +1115,123 @@ class JarvisToolRegistry {
                     })
                 .toList(),
           },
+        );
+
+      case 'check_fourthwall_orders':
+        final openRes = await bridge.openHttpsUrl(BusinessWorkspace.dashboardUrl);
+        final auditRes = await business.runAudit();
+        final diagnosis = business.diagnoseZeroOrders(auditRes);
+        final screen = await bridge.inspectScreen();
+        final elements = (screen['elements'] as List?)?.whereType<Map>().toList() ?? [];
+        final combinedText = elements
+            .map((e) => '${e['text'] ?? ''} ${e['content_desc'] ?? ''}'.trim())
+            .where((s) => s.isNotEmpty)
+            .join(' ')
+            .toLowerCase();
+        final looksSignedOut = combinedText.contains('sign in') ||
+            combinedText.contains('log in') ||
+            combinedText.contains('password');
+        final hasOrderHint = !looksSignedOut &&
+            (combinedText.contains('orders') ||
+                combinedText.contains('analytics') ||
+                combinedText.contains('revenue') ||
+                combinedText.contains('visitors'));
+        final summary = looksSignedOut
+            ? 'Opened Fourthwall dashboard — sign in required before JARVIS X can read authorized order/visitor figures. Storefront check: ${auditRes['reason']}'
+            : (hasOrderHint
+                ? 'Opened Fourthwall dashboard (${elements.length} visible screen elements read). No numbers fabricated — inspect visible metrics directly or ask "What\'s happening?". Storefront check: ${auditRes['reason']}'
+                : 'Opened Fourthwall dashboard in Chrome (${openRes['ok'] == true ? 'ready' : 'launch failed'}). Live orders require signed-in dashboard access. Storefront findings: ${diagnosis.join(' | ')}');
+        return ToolDispatchResult(
+          payload: {
+            'ok': auditRes['ok'] == true || openRes['ok'] == true,
+            'status': looksSignedOut
+                ? 'AUTH_REQUIRED'
+                : (hasOrderHint ? 'DASHBOARD_VISIBLE' : 'PUBLIC_AUDIT_ONLY'),
+            'dashboard_opened': openRes['ok'] == true,
+            'auth_required': looksSignedOut,
+            'zero_order_diagnosis': diagnosis,
+            'storefront_audit': auditRes,
+            'reason': summary,
+          },
+          statusBadge: looksSignedOut ? 'Sign-in required' : 'Orders checked',
+        );
+
+      case 'continue_latest_workflow':
+        final cont = await delegation.continueLatestWorkflow(
+          promptEngine: promptEngine,
+          evolution: evolution,
+        );
+        return ToolDispatchResult(
+          payload: cont,
+          statusBadge: cont['ok'] == true ? 'Continued' : 'Awaiting step',
+        );
+
+      case 'improve_latest_workflow':
+        if (promptEngine == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'AdaptivePromptEngine unavailable.'},
+          );
+        }
+        final wf = await delegation.improveLatestWorkflow(
+          feedback: args['feedback']?.toString(),
+          promptEngine: promptEngine!,
+          evolution: evolution,
+          fallbackStorefrontUrl: business.storefrontUrl,
+        );
+        return ToolDispatchResult(
+          payload: {
+            'ok': wf != null && wf.stage != DelegationStage.failed,
+            'workflow_id': wf?.id,
+            'quality_score': wf?.qualityScore ?? 0,
+            'review_summary': wf?.reviewSummary ?? '',
+            'reason': wf != null
+                ? 'Improved "${wf.title}": ${wf.reviewSummary}'
+                : 'Could not improve workflow.',
+          },
+          statusBadge: wf?.stage.label ?? 'Needs attention',
+        );
+
+      case 'customize_prompt':
+        if (promptEngine == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'AdaptivePromptEngine unavailable.'},
+          );
+        }
+        final prod = await bridge.getLatestProduct();
+        final prodSummary = prod['ok'] == true
+            ? '${prod['title']} (${prod['price'] ?? ''} ${prod['currency'] ?? ''})'.trim()
+            : null;
+        final spec = promptEngine!.customizePrompt(
+          rawInstruction: args['instruction']?.toString() ?? '',
+          taskType: args['task_type']?.toString() ?? 'general',
+          targetTool: args['target_tool']?.toString() ?? 'muse',
+          productSummary: prodSummary,
+          hasRealProductPhoto: prod['local_image_filename']?.toString().isNotEmpty == true,
+          storefrontUrl: business.storefrontUrl,
+        );
+        return ToolDispatchResult(
+          payload: {'ok': true, ...spec.toJson(), 'reason': spec.strategySummary},
+          statusBadge: 'Prompt tailored',
+        );
+
+      case 'record_user_preference':
+        if (promptEngine == null) {
+          return const ToolDispatchResult(
+            payload: {'ok': false, 'reason': 'AdaptivePromptEngine unavailable.'},
+          );
+        }
+        final note = args['note']?.toString() ?? '';
+        final positive = args['positive'] != false;
+        final changed = await promptEngine!.recordFeedback(note, positive: positive);
+        return ToolDispatchResult(
+          payload: {
+            'ok': true,
+            'updated_fields': changed,
+            'reason': changed.isNotEmpty
+                ? 'Saved preference (${changed.join(', ')}). You can edit or delete it anytime in Settings.'
+                : 'Saved feedback note for future prompts. You can edit or delete it anytime in Settings.',
+          },
+          statusBadge: 'Preference saved',
         );
 
       default:

@@ -22,6 +22,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
   final _trustedController = TextEditingController();
   final _pcUrlController = TextEditingController();
   final _pcTokenController = TextEditingController();
+  final _reportPhoneController = TextEditingController();
+  final _styleController = TextEditingController();
   bool _hasPcToken = false;
   String? _statusMsg;
 
@@ -36,9 +38,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
     final trusted = await widget.orchestrator.bridge.getSetting('trusted_whatsapp_contacts');
     final pcCfg = await widget.orchestrator.bridge.getPcConfig();
     if (!mounted) return;
-    _storefrontController.text = url ?? '';
+    _storefrontController.text = url ?? widget.orchestrator.business.storefrontUrl;
     _trustedController.text = trusted ?? '';
     _pcUrlController.text = pcCfg['url']?.toString() ?? '';
+    _reportPhoneController.text = widget.orchestrator.promptEngine.reportPhoneNumber;
+    _styleController.text = widget.orchestrator.promptEngine.preferredStyle;
     setState(() => _hasPcToken = pcCfg['has_token'] == true);
   }
 
@@ -48,6 +52,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _trustedController.dispose();
     _pcUrlController.dispose();
     _pcTokenController.dispose();
+    _reportPhoneController.dispose();
+    _styleController.dispose();
     super.dispose();
   }
 
@@ -501,6 +507,129 @@ class _SettingsSheetState extends State<SettingsSheet> {
                             ),
                           ],
                         ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Operator & Learned Preferences'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Proactive voice reports',
+                                style: TextStyle(fontSize: 13, color: JarvisTheme.textPrimary),
+                              ),
+                            ),
+                            Switch(
+                              value: o.promptEngine.proactiveVoiceReports,
+                              onChanged: (v) => o.promptEngine.updatePreference('proactive_voice_reports', v ? 'true' : 'false'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: _reportPhoneController,
+                          keyboardType: TextInputType.phone,
+                          decoration: const InputDecoration(
+                            hintText: 'Report phone number (for "Call me")',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _styleController,
+                          decoration: const InputDecoration(
+                            hintText: 'Preferred creative style (e.g. minimal, clean)',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Preferred design tool',
+                          style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final opt in const [('canva', 'Canva'), ('adobe_express', 'Adobe Express')])
+                              ChoiceChip(
+                                label: Text(opt.$2, style: const TextStyle(fontSize: 11)),
+                                selected: o.promptEngine.preferredDesignTool == opt.$1,
+                                onSelected: (_) => o.promptEngine.updatePreference('preferred_design_tool', opt.$1),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Prompt refiner chain',
+                          style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final opt in const [('chatgpt', 'ChatGPT'), ('gemini_app', 'Gemini'), ('local', 'Local')])
+                              ChoiceChip(
+                                label: Text(opt.$2, style: const TextStyle(fontSize: 11)),
+                                selected: o.promptEngine.preferredPromptRefiner == opt.$1,
+                                onSelected: (_) => o.promptEngine.updatePreference('preferred_prompt_refiner', opt.$1),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            FilledButton.tonal(
+                              onPressed: () async {
+                                await o.promptEngine.updatePreference('report_phone_number', _reportPhoneController.text);
+                                await o.promptEngine.updatePreference('preferred_style', _styleController.text);
+                                if (mounted) {
+                                  setState(() => _statusMsg = 'Saved operator & creative preferences.');
+                                }
+                              },
+                              child: const Text('Save Preferences'),
+                            ),
+                            if (o.promptEngine.observations.isNotEmpty)
+                              OutlinedButton(
+                                onPressed: () async {
+                                  await o.promptEngine.clearAllObservations();
+                                  _styleController.clear();
+                                  if (mounted) {
+                                    setState(() => _statusMsg = 'Cleared learned preferences.');
+                                  }
+                                },
+                                child: const Text('Clear Learned'),
+                              ),
+                          ],
+                        ),
+                        if (o.promptEngine.observations.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          for (final obs in o.promptEngine.observations.take(5))
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${obs.positive ? '+' : '−'} ${obs.value}',
+                                    style: const TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.close_rounded, size: 14, color: JarvisTheme.textSecondary),
+                                  onPressed: () => o.promptEngine.deleteObservation(obs.id),
+                                  tooltip: 'Delete preference',
+                                ),
+                              ],
+                            ),
+                        ],
                       ],
                     ),
                   ),

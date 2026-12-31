@@ -92,7 +92,7 @@ class _BusinessSheetState extends State<BusinessSheet> {
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    'Fourthwall storefront audit & organic US/UK marketing workspace',
+                    'GRACE OF LORD — USA & UK (Zero Budget) • Public audit, AI campaigns & order checks',
                     style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
                   ),
                   const SizedBox(height: 16),
@@ -100,7 +100,7 @@ class _BusinessSheetState extends State<BusinessSheet> {
                     controller: _urlController,
                     keyboardType: TextInputType.url,
                     decoration: const InputDecoration(
-                      hintText: 'https://your-store.fourthwall.com',
+                      hintText: 'https://grace-of-lord-shop.fourthwall.com',
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -115,16 +115,30 @@ class _BusinessSheetState extends State<BusinessSheet> {
                       FilledButton(
                         onPressed: () {
                           Navigator.pop(context);
-                          widget.orchestrator.runGraceOfLordWorkflow(includeVideo: false);
+                          widget.orchestrator.runGraceOfLordWorkflow(includeVideo: true);
                         },
-                        child: const Text('Run Marketing'),
+                        child: const Text('Start Campaign'),
                       ),
                       OutlinedButton(
                         onPressed: () {
                           Navigator.pop(context);
-                          widget.orchestrator.runGraceOfLordWorkflow(includeVideo: true);
+                          widget.orchestrator.checkOrdersNow();
                         },
-                        child: const Text('+ Video Flow'),
+                        child: const Text('Check Orders'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          widget.orchestrator.findCustomersNow();
+                        },
+                        child: const Text('Find Customers'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          widget.orchestrator.improveLatestCampaign();
+                        },
+                        child: const Text('Make Better'),
                       ),
                     ],
                   ),
@@ -142,6 +156,19 @@ class _BusinessSheetState extends State<BusinessSheet> {
                         style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary),
                       ),
                     ),
+                  ],
+                  if (audit != null) ...[
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Zero-Order / Conversion Diagnosis',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: JarvisTheme.accent),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final finding in bw.diagnoseZeroOrders(audit))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text('• $finding', style: const TextStyle(fontSize: 12, color: JarvisTheme.textSecondary)),
+                      ),
                   ],
                   if (issues.isNotEmpty) ...[
                     const SizedBox(height: 14),

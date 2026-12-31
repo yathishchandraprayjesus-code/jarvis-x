@@ -294,6 +294,24 @@ class CreativeAndAppBridge(private val context: Context) {
         )
     }
 
+    fun openHttpsUrl(rawUrl: String): Map<String, Any?> {
+        val clean = rawUrl.trim()
+        if (!clean.startsWith("https://")) {
+            return mapOf("ok" to false, "status" to "INVALID_URL", "reason" to "Only HTTPS URLs are allowed.")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+            if (isPackageInstalled("com.android.chrome")) setPackage("com.android.chrome")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        return mapOf(
+            "ok" to ok,
+            "status" to if (ok) "URL_OPENED" else "LAUNCH_FAILED",
+            "url" to clean,
+            "reason" to if (ok) "Opened $clean in browser." else "Could not open browser for $clean.",
+        )
+    }
+
     fun playMediaSearch(query: String): Map<String, Any?> {
         val q = query.trim()
         if (q.isEmpty()) return mapOf("ok" to false, "reason" to "Media query is empty.")

@@ -188,9 +188,13 @@ class _WorkflowCard extends StatelessWidget {
               ),
             ],
           ),
-          if (workflow.reviewSummary.isNotEmpty) ...[
+          if (workflow.reviewSummary.isNotEmpty || workflow.refinerUsed.isNotEmpty) ...[
             const SizedBox(height: 6),
-            Text(workflow.reviewSummary, style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12)),
+            Text(
+              '${workflow.reviewSummary}'
+              '${workflow.refinerUsed.isNotEmpty ? ' • Refined via ${workflow.refinerUsed}' : ''}',
+              style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+            ),
           ],
           const SizedBox(height: 8),
           for (final step in workflow.steps)
@@ -224,24 +228,44 @@ class _WorkflowCard extends StatelessWidget {
                 ],
               ),
             ),
-          if (workflow.stage != DelegationStage.completed) ...[
-            const SizedBox(height: 6),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 4,
+            children: [
+              if (workflow.stage != DelegationStage.completed)
                 TextButton(
-                  onPressed: () => orchestrator.delegation.retryWorkflow(workflow.id),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    orchestrator.continueActiveWork();
+                  },
+                  child: const Text('Continue', style: TextStyle(fontSize: 12)),
+                ),
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  orchestrator.improveLatestCampaign();
+                },
+                child: const Text('Improve', style: TextStyle(fontSize: 12)),
+              ),
+              if (workflow.stage != DelegationStage.completed)
+                TextButton(
+                  onPressed: () => orchestrator.delegation.retryWorkflow(
+                    workflow.id,
+                    promptEngine: orchestrator.promptEngine,
+                    evolution: orchestrator.evolution,
+                  ),
                   child: const Text('Retry', style: TextStyle(fontSize: 12)),
                 ),
-                if (workflow.stage != DelegationStage.failed)
-                  TextButton(
-                    onPressed: () => orchestrator.delegation.cancelWorkflow(workflow.id),
-                    style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
-                    child: const Text('Cancel', style: TextStyle(fontSize: 12)),
-                  ),
-              ],
-            ),
-          ],
+              if (workflow.stage != DelegationStage.completed &&
+                  workflow.stage != DelegationStage.failed)
+                TextButton(
+                  onPressed: () => orchestrator.delegation.cancelWorkflow(workflow.id),
+                  style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
+                  child: const Text('Cancel', style: TextStyle(fontSize: 12)),
+                ),
+            ],
+          ),
         ],
       ),
     );

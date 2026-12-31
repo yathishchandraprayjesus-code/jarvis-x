@@ -235,6 +235,12 @@ class FakeJarvisBridge implements JarvisBridge {
   }
 
   @override
+  Future<Map<String, dynamic>> openHttpsUrl(String url) async {
+    calls.add('openUrl:$url');
+    return {'ok': true, 'status': 'URL_OPENED', 'url': url, 'reason': 'Opened $url in browser.'};
+  }
+
+  @override
   Future<Map<String, dynamic>> playMedia(String query) async {
     calls.add('play:$query');
     return {'ok': true, 'status': 'MEDIA_SEARCH_OPENED', 'reason': 'Opened YouTube search for "$query".'};
