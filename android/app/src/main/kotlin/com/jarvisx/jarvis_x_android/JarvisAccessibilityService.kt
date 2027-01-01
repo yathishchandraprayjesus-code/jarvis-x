@@ -51,10 +51,20 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
+        val prevPkg = activePackage
         if (pkg.isNotEmpty()) {
             activePackage = pkg
             if (isSensitivePackage(pkg)) {
                 JarvisScreenCaptureService.clearCachedFrame()
+            }
+            if (pkg != prevPkg) {
+                JarvisEventBus.emit(
+                    "foreground_app_changed",
+                    mapOf(
+                        "active_package" to pkg,
+                        "sensitive" to isSensitivePackage(pkg),
+                    ),
+                )
             }
         }
         when (event.eventType) {
@@ -437,7 +447,12 @@ class JarvisAccessibilityService : AccessibilityService() {
             val n = stack.removeFirst()
             val visible = runCatching { n.isVisibleToUser }.getOrDefault(true)
             if (visible) {
-                if (preferEditable && n.isEditable && firstEditable == null && !n.isPassword) {
+                if (preferEditable &&
+                    n.isEditable &&
+                    firstEditable == null &&
+                    !n.isPassword &&
+                    !isBrowserAddressBar(n)
+                ) {
                     firstEditable = n
                 }
                 val text = n.text?.toString()?.trim().orEmpty()
@@ -449,7 +464,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                         desc.equals(query, ignoreCase = true) ||
                         hint.equals(query, ignoreCase = true) ||
                         id.endsWith(query, ignoreCase = true)
-                    val kindOk = if (preferEditable) n.isEditable else !n.isEditable
+                    val kindOk = if (preferEditable) (n.isEditable && !isBrowserAddressBar(n)) else !n.isEditable
                     if (exact && kindOk) return n
                     val contains = text.lowercase().contains(lower) ||
                         desc.lowercase().contains(lower) ||
@@ -465,6 +480,18 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
         return partialHit ?: if (preferEditable) firstEditable else null
+    }
+
+    private fun isBrowserAddressBar(node: AccessibilityNodeInfo): Boolean {
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val hint = nodeHint(node).lowercase()
+        return id.contains("url_bar") ||
+            id.contains("location_bar") ||
+            id.contains("omnibox") ||
+            id.contains("address_bar") ||
+            id.contains("mozac_browser_toolbar") ||
+            hint.contains("search or type web address") ||
+            hint.contains("search or type url")
     }
 
     private fun nodeHint(node: AccessibilityNodeInfo): String =

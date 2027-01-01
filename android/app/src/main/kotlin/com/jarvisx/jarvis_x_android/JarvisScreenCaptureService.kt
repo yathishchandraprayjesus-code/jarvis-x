@@ -48,15 +48,23 @@ class JarvisScreenCaptureService : Service() {
 
         ensureChannel()
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val fgOk = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.getOrElse { err ->
+            tearDown("Screen Vision blocked by Android: ${err.message ?: "foreground service denied"}")
+            stopSelf()
+            false
         }
+        if (!fgOk) return START_NOT_STICKY
 
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -104,11 +112,18 @@ class JarvisScreenCaptureService : Service() {
             mp.registerCallback(callback, handler)
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
             reader.setOnImageAvailableListener({ r ->
-                if (!paused && !JarvisAccessibilityService.isSensitiveWindowActive()) {
-                    decodeAndCacheLatest(r, 72)
-                } else {
+                if (paused || isDeviceLocked(applicationContext) || JarvisAccessibilityService.isSensitiveWindowActive()) {
                     clearCachedFrame()
+                    runCatching { r.acquireLatestImage()?.close() }
+                    return@setOnImageAvailableListener
                 }
+                val now = System.currentTimeMillis()
+                if (now - lastListenerDecodeMs < LISTENER_THROTTLE_MS) {
+                    runCatching { r.acquireLatestImage()?.close() }
+                    return@setOnImageAvailableListener
+                }
+                lastListenerDecodeMs = now
+                decodeAndCacheLatest(r, 72)
             }, handler)
             val vd = mp.createVirtualDisplay(
                 "JARVIS_X_Screen_Vision",
@@ -128,6 +143,7 @@ class JarvisScreenCaptureService : Service() {
             handlerThread = thread
             captureWidth = width
             captureHeight = height
+            appContextRef = applicationContext
             active = true
             paused = false
             lastDetail = "Active (${width}x${height})"
@@ -196,10 +212,17 @@ class JarvisScreenCaptureService : Service() {
         private const val CHANNEL_ID = "jarvis_x_screen_vision"
         private const val NOTIFICATION_ID = 102
         private const val MAX_DIM_PX = 960
-        private const val FRAME_CACHE_TTL_MS = 15_000L
+        private const val FRAME_CACHE_TTL_MS = 120_000L
+        private const val LISTENER_THROTTLE_MS = 800L
         const val ACTION_STOP = "com.jarvisx.jarvis_x_android.STOP_SCREEN_CAPTURE"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_RESULT_DATA = "resultData"
+
+        @Volatile
+        private var appContextRef: Context? = null
+
+        @Volatile
+        private var lastListenerDecodeMs: Long = 0L
 
         @Volatile
         private var active: Boolean = false
@@ -235,6 +258,12 @@ class JarvisScreenCaptureService : Service() {
         private var handlerThread: HandlerThread? = null
 
         fun isActive(): Boolean = active
+
+        fun isDeviceLocked(ctx: Context?): Boolean {
+            if (ctx == null) return false
+            val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            return runCatching { km != null && (km.isKeyguardLocked || km.isDeviceLocked) }.getOrDefault(false)
+        }
 
         fun clearCachedFrame() {
             cachedJpegBase64 = null
@@ -289,10 +318,18 @@ class JarvisScreenCaptureService : Service() {
             return try {
                 val plane = image.planes[0]
                 val buffer = plane.buffer
+                buffer.rewind()
                 val pixelStride = plane.pixelStride
                 val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * image.width
-                val rawWidth = image.width + if (pixelStride > 0) rowPadding / pixelStride else 0
+                if (pixelStride <= 0 || image.width <= 0 || image.height <= 0) {
+                    return mapOf("ok" to false, "reason" to "Invalid screen image plane metadata.")
+                }
+                val rowPadding = (rowStride - pixelStride * image.width).coerceAtLeast(0)
+                val rawWidth = image.width + (rowPadding / pixelStride)
+                val requiredBytes = rawWidth * image.height * pixelStride
+                if (buffer.remaining() < requiredBytes) {
+                    return mapOf("ok" to false, "reason" to "Screen frame buffer was shorter than expected.")
+                }
                 val rawBitmap = Bitmap.createBitmap(rawWidth, image.height, Bitmap.Config.ARGB_8888)
                 rawBitmap.copyPixelsFromBuffer(buffer)
                 val cropped = if (rawWidth != image.width) {
@@ -418,6 +455,14 @@ class JarvisScreenCaptureService : Service() {
                 clearCachedFrame()
                 return mapOf("ok" to false, "reason" to "Screen Vision is paused.")
             }
+            if (isDeviceLocked(appContextRef)) {
+                clearCachedFrame()
+                return mapOf(
+                    "ok" to false,
+                    "blocked_locked" to true,
+                    "reason" to "Phone screen is locked — unlock your device before reading screen frames.",
+                )
+            }
             if (JarvisAccessibilityService.isSensitiveWindowActive()) {
                 clearCachedFrame()
                 return mapOf(
@@ -438,7 +483,7 @@ class JarvisScreenCaptureService : Service() {
                 if (attempt < 2) runCatching { Thread.sleep(90) }
             }
 
-            // Use cached frame for static screens if recent & still non-sensitive.
+            // Use cached frame for static screens if still non-sensitive and unlocked.
             val cached = cachedJpegBase64
             val ageMs = System.currentTimeMillis() - lastCapturedAtMs
             if (cached != null && ageMs in 0..FRAME_CACHE_TTL_MS) {
@@ -448,8 +493,13 @@ class JarvisScreenCaptureService : Service() {
                     "base64" to cached,
                     "width" to cachedWidth,
                     "height" to cachedHeight,
+                    "frame_hash" to lastFrameHashHex,
+                    "frame_diff_score" to lastFrameDiffScore,
+                    "frame_changed" to false,
+                    "secure_or_blank_frame" to false,
                     "cached_frame" to true,
                     "frame_age_ms" to ageMs,
+                    "reason" to "Reused latest static screen frame (${ageMs / 1000}s old).",
                 )
             }
 
@@ -473,6 +523,8 @@ class JarvisScreenCaptureService : Service() {
             }
             runCatching { handlerThread?.quitSafely() }
             handlerThread = null
+            appContextRef = null
+            lastListenerDecodeMs = 0L
             active = false
             paused = false
             captureWidth = 0

@@ -408,6 +408,7 @@ class VoiceStatus {
     this.locale = 'en-IN',
     this.speechRate = 1.0,
     this.recognizerAvailable = false,
+    this.recognizerPackage = '',
     this.ttsReady = false,
     this.ttsTeluguStatus = 'NOT_INITIALIZED',
     this.ttsEnglishIndiaStatus = 'NOT_INITIALIZED',
@@ -422,6 +423,7 @@ class VoiceStatus {
   final String locale;
   final double speechRate;
   final bool recognizerAvailable;
+  final String recognizerPackage;
   final bool ttsReady;
   final String ttsTeluguStatus;
   final String ttsEnglishIndiaStatus;
@@ -446,6 +448,7 @@ class VoiceStatus {
     String? locale,
     double? speechRate,
     bool? recognizerAvailable,
+    String? recognizerPackage,
     bool? ttsReady,
     String? ttsTeluguStatus,
     String? ttsEnglishIndiaStatus,
@@ -460,6 +463,7 @@ class VoiceStatus {
       locale: locale ?? this.locale,
       speechRate: speechRate ?? this.speechRate,
       recognizerAvailable: recognizerAvailable ?? this.recognizerAvailable,
+      recognizerPackage: recognizerPackage ?? this.recognizerPackage,
       ttsReady: ttsReady ?? this.ttsReady,
       ttsTeluguStatus: ttsTeluguStatus ?? this.ttsTeluguStatus,
       ttsEnglishIndiaStatus: ttsEnglishIndiaStatus ?? this.ttsEnglishIndiaStatus,
@@ -478,6 +482,7 @@ class VoiceStatus {
       locale: map['locale']?.toString(),
       speechRate: (map['speech_rate'] as num?)?.toDouble(),
       recognizerAvailable: map['recognizer_available'] as bool?,
+      recognizerPackage: map['recognizer_package']?.toString(),
       ttsReady: map['tts_ready'] as bool?,
       ttsTeluguStatus: map['tts_telugu_status']?.toString(),
       ttsEnglishIndiaStatus: map['tts_english_india_status']?.toString(),

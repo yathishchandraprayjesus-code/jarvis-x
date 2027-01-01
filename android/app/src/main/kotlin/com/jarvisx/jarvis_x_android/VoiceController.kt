@@ -61,6 +61,12 @@ class VoiceController(private val context: Context) {
     private var listenCallback: ((Map<String, Any?>) -> Unit)? = null
     private var latestPartial: String = ""
     private var busyRetried: Boolean = false
+    private var defaultFallbackTried: Boolean = false
+    private var listenSessionSeq: Long = 0L
+    private var activeListenSession: Long = 0L
+    private var pendingStartRunnable: Runnable? = null
+    private var readyWatchdogRunnable: Runnable? = null
+    private var readyForSpeechFired: Boolean = false
 
     private val sttFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
@@ -254,12 +260,14 @@ class VoiceController(private val context: Context) {
                 val code = engine.speak(chunk, queueMode, params, uttId)
                 if (code != TextToSpeech.SUCCESS) {
                     activeUtterances.remove(uttId)
-                    abandonTtsFocus()
-                    setState(STATE_ERROR, "TTS failed to start playback (code $code).")
+                    if (activeUtterances.isEmpty()) {
+                        abandonTtsFocus()
+                        setState(STATE_ERROR, "TTS failed to start playback (code $code).")
+                    }
                 }
             }
         }
-        return mapOf("ok" to true)
+        return mapOf("ok" to (ttsReady || ttsInitializing), "queued" to true)
     }
 
     fun stopSpeaking() {
@@ -303,6 +311,7 @@ class VoiceController(private val context: Context) {
                 return@post
             }
 
+            cancelPendingTimers()
             val wasSpeaking = state == STATE_SPEAKING || activeUtterances.isNotEmpty()
             if (wasSpeaking) {
                 stopSpeaking()
@@ -316,19 +325,36 @@ class VoiceController(private val context: Context) {
                     "error_message" to "Replaced by a newer voice request.",
                 )
             )
+            val mySession = ++listenSessionSeq
+            activeListenSession = mySession
             listenCallback = onResult
             latestPartial = ""
             busyRetried = false
+            defaultFallbackTried = false
+            readyForSpeechFired = false
 
-            val delayMs = if (wasSpeaking) 180L else 0L
+            val delayMs = if (wasSpeaking) 220L else 0L
             val targetLocale = normalizeLocale(requestedLocale ?: localeTag)
-            mainHandler.postDelayed({ beginRecognizer(targetLocale) }, delayMs)
+            setState(STATE_THINKING, "Starting microphone...")
+            val runnable = Runnable {
+                pendingStartRunnable = null
+                if (activeListenSession != mySession || listenCallback == null) return@Runnable
+                beginRecognizer(targetLocale, useExplicitComponent = true, session = mySession)
+            }
+            pendingStartRunnable = runnable
+            if (delayMs > 0L) {
+                mainHandler.postDelayed(runnable, delayMs)
+            } else {
+                mainHandler.post(runnable)
+            }
         }
     }
 
-    private fun beginRecognizer(targetLocale: String) {
-        val component = resolveRecognizerComponent()
+    private fun beginRecognizer(targetLocale: String, useExplicitComponent: Boolean, session: Long) {
+        if (activeListenSession != session || listenCallback == null) return
+        val component = if (useExplicitComponent) resolveRecognizerComponent() else null
         if (!SpeechRecognizer.isRecognitionAvailable(appContext) && component == null) {
+            setState(STATE_ERROR, "No Android speech recognition service is available on this device.")
             finishListen(
                 mapOf(
                     "ok" to false,
@@ -339,6 +365,8 @@ class VoiceController(private val context: Context) {
             return
         }
 
+        readyForSpeechFired = false
+        cancelWatchdog()
         requestSttFocus()
         runCatching {
             val sr = if (component != null) {
@@ -349,14 +377,21 @@ class VoiceController(private val context: Context) {
             recognizer = sr
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    if (activeListenSession != session) return
+                    readyForSpeechFired = true
+                    cancelWatchdog()
                     setState(STATE_LISTENING, "Listening ($targetLocale)")
                 }
 
                 override fun onBeginningOfSpeech() {
+                    if (activeListenSession != session) return
+                    readyForSpeechFired = true
+                    cancelWatchdog()
                     setState(STATE_LISTENING, "Hearing you...")
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
+                    if (activeListenSession != session || !readyForSpeechFired) return
                     val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                     JarvisEventBus.emit("voice_level", mapOf("level" to norm))
                 }
@@ -364,10 +399,13 @@ class VoiceController(private val context: Context) {
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                 override fun onEndOfSpeech() {
+                    if (activeListenSession != session) return
                     setState(STATE_THINKING, "Processing speech...")
                 }
 
                 override fun onError(error: Int) {
+                    if (activeListenSession != session) return
+                    cancelWatchdog()
                     val message = mapSpeechError(error, targetLocale)
                     destroyRecognizer()
                     abandonSttFocus()
@@ -380,12 +418,30 @@ class VoiceController(private val context: Context) {
                         finishListen(mapOf("ok" to true, "text" to recovered, "locale" to targetLocale, "partial_recovered" to true))
                         return
                     }
+                    // Fallback once from explicit component to Android's default recognizer on client/language errors.
+                    if (useExplicitComponent &&
+                        !defaultFallbackTried &&
+                        (error == SpeechRecognizer.ERROR_CLIENT ||
+                            error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                            error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+                    ) {
+                        defaultFallbackTried = true
+                        mainHandler.postDelayed({
+                            if (activeListenSession == session && listenCallback != null) {
+                                beginRecognizer(targetLocale, useExplicitComponent = false, session = session)
+                            }
+                        }, 280L)
+                        return
+                    }
                     // Samsung One UI 6 occasionally reports transient ERROR_RECOGNIZER_BUSY right after TTS/stop.
                     if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !busyRetried) {
                         busyRetried = true
                         mainHandler.postDelayed({
-                            if (listenCallback != null) beginRecognizer(targetLocale)
-                        }, 350L)
+                            if (activeListenSession == session && listenCallback != null) {
+                                beginRecognizer(targetLocale, useExplicitComponent = false, session = session)
+                            }
+                        }, 380L)
                         return
                     }
                     setState(STATE_ERROR, message)
@@ -399,6 +455,8 @@ class VoiceController(private val context: Context) {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (activeListenSession != session) return
+                    cancelWatchdog()
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                     val best = matches.firstOrNull { it.isNotBlank() }?.trim() ?: latestPartial.trim()
                     latestPartial = ""
@@ -420,6 +478,7 @@ class VoiceController(private val context: Context) {
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (activeListenSession != session) return
                     val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                     val text = matches.firstOrNull { it.isNotBlank() }?.trim()
                     if (!text.isNullOrEmpty()) {
@@ -437,15 +496,43 @@ class VoiceController(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, targetLocale)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 600L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2800L)
             }
-            setState(STATE_LISTENING, "Listening ($targetLocale)")
+            // Do NOT report STATE_LISTENING yet — wait for genuine onReadyForSpeech().
+            val watchdog = Runnable {
+                if (activeListenSession == session && !readyForSpeechFired && listenCallback != null) {
+                    destroyRecognizer()
+                    abandonSttFocus()
+                    if (useExplicitComponent && !defaultFallbackTried) {
+                        defaultFallbackTried = true
+                        beginRecognizer(targetLocale, useExplicitComponent = false, session = session)
+                        return@Runnable
+                    }
+                    val msg = "Speech recognizer did not start microphone capture within 6 seconds. Check Google Speech Services or default voice input."
+                    setState(STATE_ERROR, msg)
+                    finishListen(
+                        mapOf(
+                            "ok" to false,
+                            "error_code" to "STT_START_TIMEOUT",
+                            "error_message" to msg,
+                        )
+                    )
+                }
+            }
+            readyWatchdogRunnable = watchdog
+            mainHandler.postDelayed(watchdog, 6_000L)
             sr.startListening(intent)
         }.onFailure { err ->
+            cancelWatchdog()
             destroyRecognizer()
             abandonSttFocus()
+            if (useExplicitComponent && !defaultFallbackTried) {
+                defaultFallbackTried = true
+                beginRecognizer(targetLocale, useExplicitComponent = false, session = session)
+                return
+            }
             val msg = "Could not start speech recognition: ${err.message ?: "unknown error"}"
             setState(STATE_ERROR, msg)
             finishListen(mapOf("ok" to false, "error_code" to "STT_START_FAILED", "error_message" to msg))
@@ -454,11 +541,14 @@ class VoiceController(private val context: Context) {
 
     fun cancelListening(reason: String = "Cancelled") {
         mainHandler.post {
+            activeListenSession++
+            cancelPendingTimers()
             latestPartial = ""
+            readyForSpeechFired = false
             runCatching { recognizer?.cancel() }
             destroyRecognizer()
             abandonSttFocus()
-            if (state == STATE_LISTENING) setState(STATE_IDLE, "")
+            if (state == STATE_LISTENING || state == STATE_THINKING) setState(STATE_IDLE, "")
             if (reason.isNotEmpty()) {
                 finishListen(mapOf("ok" to false, "error_code" to "CANCELLED", "error_message" to reason))
             } else {
@@ -469,6 +559,9 @@ class VoiceController(private val context: Context) {
 
     fun destroy() {
         mainHandler.post {
+            activeListenSession++
+            cancelPendingTimers()
+            listenCallback = null
             destroyRecognizer()
             abandonSttFocus()
             activeUtterances.clear()
@@ -477,7 +570,19 @@ class VoiceController(private val context: Context) {
             tts = null
             ttsReady = false
             abandonTtsFocus()
+            mainHandler.removeCallbacksAndMessages(null)
         }
+    }
+
+    private fun cancelPendingTimers() {
+        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingStartRunnable = null
+        cancelWatchdog()
+    }
+
+    private fun cancelWatchdog() {
+        readyWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        readyWatchdogRunnable = null
     }
 
     private fun destroyRecognizer() {
@@ -488,6 +593,8 @@ class VoiceController(private val context: Context) {
     private fun finishListen(payload: Map<String, Any?>) {
         val cb = listenCallback
         listenCallback = null
+        readyForSpeechFired = false
+        cancelWatchdog()
         cb?.invoke(payload)
     }
 
@@ -516,9 +623,27 @@ class VoiceController(private val context: Context) {
             .mapNotNull { it.serviceInfo }
             .filter { it.packageName != appContext.packageName }
 
+        // 1. Respect the user's configured Android default voice_recognition_service first.
+        val configured = runCatching {
+            android.provider.Settings.Secure.getString(
+                appContext.contentResolver,
+                "voice_recognition_service",
+            )
+        }.getOrNull()
+        if (!configured.isNullOrBlank()) {
+            val cn = ComponentName.unflattenFromString(configured)
+            if (cn != null && cn.packageName != appContext.packageName) {
+                val match = resolved.firstOrNull {
+                    it.packageName == cn.packageName && (it.name == cn.className || cn.className.isBlank())
+                }
+                if (match != null) return ComponentName(match.packageName, match.name)
+            }
+        }
+
+        // 2. Prefer Google Search / Google Speech Services / Android System Intelligence.
         val preferredPackages = listOf(
-            "com.google.android.tts",
             "com.google.android.googlequicksearchbox",
+            "com.google.android.tts",
             "com.google.android.as",
             "com.samsung.android.bixby.agent",
         )
@@ -532,10 +657,10 @@ class VoiceController(private val context: Context) {
 
     private fun requestSttFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -548,7 +673,7 @@ class VoiceController(private val context: Context) {
             audioManager.requestAudioFocus(
                 sttFocusListener,
                 AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
             )
         }
     }

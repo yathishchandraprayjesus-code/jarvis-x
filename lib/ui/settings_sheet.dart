@@ -86,8 +86,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   }
 
   Future<void> _saveWorkflowPrefs() async {
-    await widget.orchestrator.bridge.putSetting(
-      'business_storefront_url',
+    await widget.orchestrator.business.saveStorefrontUrl(
       _storefrontController.text.trim(),
     );
     await widget.orchestrator.setTrustedContacts(_trustedController.text.trim());
@@ -331,6 +330,16 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           ],
                         ),
                         const SizedBox(height: 10),
+                        Text(
+                          o.voice.recognizerAvailable
+                              ? 'Speech recognition: Ready${o.voice.recognizerPackage.isNotEmpty ? ' (${o.voice.recognizerPackage})' : ''}'
+                              : 'Speech recognition: Unavailable — check Google Speech Services / default voice input',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: o.voice.recognizerAvailable ? JarvisTheme.accent : JarvisTheme.danger,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
                         Text(
                           teluguReady
                               ? 'Telugu voice playback: Ready'

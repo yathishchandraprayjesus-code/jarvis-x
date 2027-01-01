@@ -354,30 +354,44 @@ class CreativeAndAppBridge(private val context: Context) {
             )
         }
         val searchTerms = expandFamilyAliases(cleaned)
-        val matches = mutableListOf<Map<String, String>>()
+        val exactCandidates = mutableListOf<Map<String, String>>()
+        val partialCandidates = mutableListOf<Map<String, String>>()
         val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
         )
-        val seen = mutableSetOf<String>()
+        val seenPhones = mutableSetOf<String>()
+        val lowerTerms = searchTerms.map { it.lowercase(Locale.ROOT) }.toSet()
         runCatching {
             val placeholders = searchTerms.joinToString(" OR ") {
                 "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
             }
             val selectionArgs = searchTerms.map { "%$it%" }.toTypedArray()
             appContext.contentResolver.query(uri, projection, placeholders, selectionArgs, null)?.use { c ->
-                while (c.moveToNext() && matches.size < 8) {
+                while (c.moveToNext() && (exactCandidates.size + partialCandidates.size) < 16) {
                     val name = c.getString(0)?.trim().orEmpty()
                     val num = c.getString(1)?.replace(Regex("[^0-9+]"), "").orEmpty()
-                    val key = "$name|$num"
-                    if (num.count { it.isDigit() } >= 7 && seen.add(key)) {
-                        matches.add(mapOf("name" to name, "phone" to num))
+                    val digitsOnly = num.filter { it.isDigit() }
+                    if (digitsOnly.length < 7) continue
+                    val normKey = if (digitsOnly.length >= 10) digitsOnly.takeLast(10) else digitsOnly
+                    if (!seenPhones.add(normKey)) continue
+                    val item = mapOf("name" to name, "phone" to num)
+                    val lowerName = name.lowercase(Locale.ROOT)
+                    if (lowerName in lowerTerms || lowerName == cleaned.lowercase(Locale.ROOT)) {
+                        exactCandidates.add(item)
+                    } else {
+                        partialCandidates.add(item)
                     }
                 }
             }
         }.onFailure {
             return mapOf("ok" to false, "reason" to "Failed to query contacts: ${it.message}")
+        }
+        val matches = if (exactCandidates.isNotEmpty()) {
+            exactCandidates.take(8)
+        } else {
+            partialCandidates.take(8)
         }
         return mapOf(
             "ok" to true,
@@ -390,7 +404,7 @@ class CreativeAndAppBridge(private val context: Context) {
     private fun expandFamilyAliases(query: String): List<String> {
         val low = query.trim().lowercase(Locale.ROOT)
         val groups = listOf(
-            listOf("mom", "mother", "amma", "mummy", "mum", "మా", "అమ్మ"),
+            listOf("mom", "mother", "amma", "mummy", "mum", "అమ్మ"),
             listOf("dad", "father", "nanna", "appa", "papa", "నాన్న"),
             listOf("bro", "brother", "anna", "thammudu", "అన్న", "తమ్ముడు"),
             listOf("sis", "sister", "akka", "chelli", "అక్క", "చెల్లి"),
@@ -407,10 +421,12 @@ class CreativeAndAppBridge(private val context: Context) {
     ): Map<String, Any?> {
         val body = messageBody.trim()
         val rawDigits = phoneNumber.filter { it.isDigit() }
-        val normalizedPhone = if (rawDigits.length == 10 && rawDigits[0] in '6'..'9') {
-            "91$rawDigits"
-        } else {
-            rawDigits
+        val normalizedPhone = when {
+            rawDigits.length == 11 && rawDigits.startsWith("0") && rawDigits[1] in '6'..'9' ->
+                "91${rawDigits.substring(1)}"
+            rawDigits.length == 10 && rawDigits[0] in '6'..'9' ->
+                "91$rawDigits"
+            else -> rawDigits
         }
         if (normalizedPhone.length < 7 || body.isEmpty()) {
             return mapOf(
@@ -465,20 +481,25 @@ class CreativeAndAppBridge(private val context: Context) {
             )
         }
 
-        // Wait for WhatsApp chat to settle (retry up to 3 times on slower launches).
+        // Wait for WhatsApp chat to settle and verify top header bar ONLY (prevents message-body spoofing).
         var headerMatch = false
         val expectedFull = contactName.trim().lowercase(Locale.ROOT)
         val expectedTokens = expectedFull
             .split(Regex("\\s+"))
             .map { it.trim() }
             .filter { it.length >= 2 }
+        val maxHeaderY = (appContext.resources.displayMetrics.heightPixels * 0.22f).toInt().coerceAtLeast(220)
         for (attempt in 0..2) {
             Thread.sleep(if (attempt == 0) 1100L else 600L)
             val inspection = JarvisAccessibilityService.inspectScreen()
             if (inspection["ok"] != true) continue
+            val activePkg = inspection["active_package"]?.toString().orEmpty()
+            if (activePkg != waPkg) continue
             @Suppress("UNCHECKED_CAST")
             val elements = inspection["elements"] as? List<Map<String, Any?>> ?: emptyList()
             headerMatch = expectedFull.isNotEmpty() && elements.any { el ->
+                val centerY = (el["center_y"] as? Number)?.toInt() ?: Int.MAX_VALUE
+                if (centerY > maxHeaderY) return@any false
                 val txt = (el["text"] as? String).orEmpty().lowercase(Locale.ROOT)
                 val desc = (el["content_desc"] as? String).orEmpty().lowercase(Locale.ROOT)
                 val matchesFull = txt.contains(expectedFull) || desc.contains(expectedFull)
@@ -768,20 +789,25 @@ class CreativeAndAppBridge(private val context: Context) {
         }
         return runCatching {
             val baseUri = Uri.parse(cleanUrl)
-            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS-X/1.1")
+            var conn: HttpURLConnection? = null
+            val code: Int
+            val html: String
+            try {
+                conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS-X/1.1")
+                }
+                code = conn.responseCode
+                if (code !in 200..299) {
+                    return mapOf("ok" to false, "reason" to "Storefront returned HTTP $code.")
+                }
+                html = conn.inputStream.bufferedReader().use { it.readText().take(300_000) }
+            } finally {
+                runCatching { conn?.disconnect() }
             }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                conn.disconnect()
-                return mapOf("ok" to false, "reason" to "Storefront returned HTTP $code.")
-            }
-            val html = conn.inputStream.bufferedReader().use { it.readText().take(300_000) }
-            conn.disconnect()
 
             var title = decodeEntities(
                 extractMeta(html, "og:title")
@@ -839,24 +865,47 @@ class CreativeAndAppBridge(private val context: Context) {
 
             var localImageFilename: String? = null
             if (imageUrl.startsWith("https://")) {
-                val imgConn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                    instanceFollowRedirects = true
-                }
-                if (imgConn.responseCode in 200..299) {
-                    val ext = when {
-                        imgConn.contentType?.contains("png") == true -> "png"
-                        imgConn.contentType?.contains("webp") == true -> "webp"
-                        else -> "jpg"
+                var imgConn: HttpURLConnection? = null
+                try {
+                    imgConn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10_000
+                        readTimeout = 10_000
+                        instanceFollowRedirects = true
                     }
-                    val target = File(workspaceDir, "product_${System.currentTimeMillis()}.$ext")
-                    imgConn.inputStream.use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
+                    if (imgConn.responseCode in 200..299) {
+                        val ext = when {
+                            imgConn.contentType?.contains("png") == true -> "png"
+                            imgConn.contentType?.contains("webp") == true -> "webp"
+                            else -> "jpg"
+                        }
+                        val target = File(workspaceDir, "product_${System.currentTimeMillis()}.$ext")
+                        val maxBytes = 10L * 1024L * 1024L
+                        var total = 0L
+                        var overflow = false
+                        imgConn.inputStream.use { input ->
+                            target.outputStream().use { output ->
+                                val buf = ByteArray(8192)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    total += n
+                                    if (total > maxBytes) {
+                                        overflow = true
+                                        break
+                                    }
+                                    output.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        if (!overflow && target.length() > 100) {
+                            localImageFilename = target.name
+                        } else {
+                            runCatching { target.delete() }
+                        }
                     }
-                    if (target.length() > 100) localImageFilename = target.name
+                } finally {
+                    runCatching { imgConn?.disconnect() }
                 }
-                imgConn.disconnect()
             }
 
             val meta = JSONObject()
@@ -1078,26 +1127,33 @@ class CreativeAndAppBridge(private val context: Context) {
     fun auditFourthwallStorefront(rawUrl: String): Map<String, Any?> {
         val cleanUrl = rawUrl.trim()
         if (!cleanUrl.startsWith("https://")) {
-            return mapOf("ok" to false, "reason" to "Provide an HTTPS storefront URL (e.g. https://graceoflord.fourthwall.com).")
+            return mapOf("ok" to false, "reason" to "Provide an HTTPS storefront URL (e.g. https://grace-of-lord-shop.fourthwall.com).")
         }
         return runCatching {
             val baseUri = Uri.parse(cleanUrl)
             val startMs = System.currentTimeMillis()
-            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS-X/1.1")
+            var conn: HttpURLConnection? = null
+            val code: Int
+            val latencyMs: Int
+            val html: String
+            try {
+                conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS-X/1.1")
+                }
+                code = conn.responseCode
+                latencyMs = (System.currentTimeMillis() - startMs).toInt()
+                html = if (code in 200..299) {
+                    conn.inputStream.bufferedReader().use { it.readText().take(300_000) }
+                } else {
+                    ""
+                }
+            } finally {
+                runCatching { conn?.disconnect() }
             }
-            val code = conn.responseCode
-            val latencyMs = (System.currentTimeMillis() - startMs).toInt()
-            val html = if (code in 200..299) {
-                conn.inputStream.bufferedReader().use { it.readText().take(300_000) }
-            } else {
-                ""
-            }
-            conn.disconnect()
             if (code !in 200..299) {
                 return mapOf(
                     "ok" to false,
@@ -1115,7 +1171,7 @@ class CreativeAndAppBridge(private val context: Context) {
             val metaDesc = decodeEntities(extractMeta(html, "og:description") ?: extractMeta(html, "description") ?: "")
             val ogImage = resolveUrl(baseUri, decodeEntities(extractMeta(html, "og:image") ?: ""))
 
-            val productHrefRegex = Regex("""href=["']((?:https?://[^"']+)?/(?:products?|collections)/[^"'?#]+)["']""", RegexOption.IGNORE_CASE)
+            val productHrefRegex = Regex("""href=["']((?:https?://[^"']+)?/products?/[^"'?#]+)["']""", RegexOption.IGNORE_CASE)
             val productLinks = LinkedHashSet<String>()
             for (m in productHrefRegex.findAll(html)) {
                 val resolved = resolveUrl(baseUri, m.groupValues[1])
@@ -1205,19 +1261,25 @@ class CreativeAndAppBridge(private val context: Context) {
                 .put("action", action)
                 .put("args", runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject()))
                 .toString()
-            val conn = (URL("$cleanBase/command").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 5_000
-                readTimeout = 10_000
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("X-Jarvis-Token", token)
+            var conn: HttpURLConnection? = null
+            val code: Int
+            val raw: String
+            try {
+                conn = (URL("$cleanBase/command").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 5_000
+                    readTimeout = 10_000
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("X-Jarvis-Token", token)
+                }
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                code = conn.responseCode
+                raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText().take(200_000) }.orEmpty()
+            } finally {
+                runCatching { conn?.disconnect() }
             }
-            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.use { it.readText().take(200_000) }.orEmpty()
-            conn.disconnect()
             if (code == 401) {
                 return mapOf("ok" to false, "status" to "PC_UNAUTHORIZED", "reason" to "PC Companion rejected the pairing token (HTTP 401).")
             }

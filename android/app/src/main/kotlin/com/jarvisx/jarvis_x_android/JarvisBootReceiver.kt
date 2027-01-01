@@ -10,14 +10,25 @@ import android.content.Intent
  */
 class JarvisBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        val db = JarvisDatabase.get(context.applicationContext)
-        if (db.getSetting("scheduler_enabled") == "1") {
-            JarvisJobSchedulerService.schedulePeriodic(context.applicationContext, 60)
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
+            intent.action != Intent.ACTION_MY_PACKAGE_REPLACED
+        ) {
+            return
         }
-        db.putSetting(
-            "last_boot_note",
-            "Device restarted. Tap the mic in JARVIS X when ready (Android 14+ requires foreground start for microphone).",
-        )
+        val appCtx = context.applicationContext
+        val db = JarvisDatabase.get(appCtx)
+        val hasMonitors = db.listWebsiteMonitors().isNotEmpty()
+        val hasPendingReminders = db.searchMemories("reminders_v1", 1)
+            .any { (it["content"] as? String)?.contains("\"PENDING\"") == true }
+        if (db.getSetting("scheduler_enabled") == "1" || hasMonitors || hasPendingReminders) {
+            val interval = if (hasPendingReminders) 15 else 60
+            JarvisJobSchedulerService.schedulePeriodic(appCtx, interval)
+        }
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            db.putSetting(
+                "last_boot_note",
+                "Device restarted. Background monitor/reminder checks re-armed (Android 14+ requires foreground start for microphone).",
+            )
+        }
     }
 }

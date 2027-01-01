@@ -34,19 +34,31 @@ class JarvisMicService : Service() {
         val label = intent?.getStringExtra(EXTRA_LABEL) ?: "Listening to your command"
         ensureChannel()
         val notification = buildNotification(label)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                } else {
-                    0
-                },
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    } else {
+                        0
+                    },
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.getOrElse { err ->
+            isRunning = false
+            JarvisEventBus.emit(
+                "mic_service",
+                mapOf("running" to false, "error" to (err.message ?: "Microphone service blocked by Android")),
             )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            stopSelf()
+            false
         }
+        if (!started) return START_NOT_STICKY
         isRunning = true
         JarvisEventBus.emit("mic_service", mapOf("running" to true))
         return START_NOT_STICKY
@@ -114,19 +126,30 @@ class JarvisMicService : Service() {
         var isRunning: Boolean = false
             private set
 
-        fun start(context: Context, label: String) {
+        fun start(context: Context, label: String): Boolean {
             val intent = Intent(context, JarvisMicService::class.java).apply {
                 putExtra(EXTRA_LABEL, label)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, JarvisMicService::class.java))
+            if (!isRunning) return
+            runCatching {
+                val stopIntent = Intent(context, JarvisMicService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                context.startService(stopIntent)
+            }.onFailure {
+                runCatching { context.stopService(Intent(context, JarvisMicService::class.java)) }
+            }
         }
     }
 }

@@ -35,7 +35,7 @@ class _BusinessSheetState extends State<BusinessSheet> {
   Future<void> _saveAndAudit() async {
     final url = _urlController.text.trim();
     if (!url.startsWith('https://')) {
-      setState(() => _statusMsg = 'Enter an HTTPS URL (e.g. https://yourstore.fourthwall.com).');
+      setState(() => _statusMsg = 'Enter an HTTPS URL (e.g. https://grace-of-lord-shop.fourthwall.com).');
       return;
     }
     await widget.orchestrator.business.saveStorefrontUrl(url);

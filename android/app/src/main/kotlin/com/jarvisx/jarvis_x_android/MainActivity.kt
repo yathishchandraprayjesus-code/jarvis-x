@@ -57,7 +57,12 @@ class MainActivity : FlutterActivity() {
         voice.initTtsIfNeeded()
         dbExecutor.execute {
             runCatching {
-                if (db.getSetting("scheduler_enabled") == "1" || db.listWebsiteMonitors().isNotEmpty()) {
+                val hasReminders = db.searchMemories("reminders_v1", 1)
+                    .any { (it["content"] as? String)?.contains("\"PENDING\"") == true }
+                if (db.getSetting("scheduler_enabled") == "1" ||
+                    db.listWebsiteMonitors().isNotEmpty() ||
+                    hasReminders
+                ) {
                     JarvisJobSchedulerService.schedulePeriodic(applicationContext, 60)
                 }
             }
@@ -125,19 +130,24 @@ class MainActivity : FlutterActivity() {
                     this,
                     Manifest.permission.RECORD_AUDIO,
                 ) == PackageManager.PERMISSION_GRANTED
-                if (hasMic) {
-                    runCatching { JarvisMicService.start(this, "Listening") }
+                val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                val inCall = am != null && (am.mode == android.media.AudioManager.MODE_IN_CALL ||
+                    am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION)
+                val startedFgs = if (hasMic && !inCall) {
+                    JarvisMicService.start(this, "Listening")
+                } else {
+                    false
                 }
                 voice.startListening(locale) { payload ->
-                    if (session == micListenSession) {
-                        runCatching { JarvisMicService.stop(this) }
+                    if (startedFgs && session == micListenSession) {
+                        JarvisMicService.stop(this)
                     }
                     result.success(payload)
                 }
             }
             "cancelListening" -> {
                 micListenSession++
-                runCatching { JarvisMicService.stop(this) }
+                JarvisMicService.stop(this)
                 voice.cancelListening("Cancelled by user.")
                 result.success(true)
             }
@@ -151,8 +161,12 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
             }
             "startMicService" -> {
-                JarvisMicService.start(this, call.argument<String>("label") ?: "Listening")
-                result.success(true)
+                val hasMic = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                val ok = hasMic && JarvisMicService.start(this, call.argument<String>("label") ?: "Listening")
+                result.success(ok)
             }
             "stopMicService" -> {
                 JarvisMicService.stop(this)
@@ -378,11 +392,18 @@ class MainActivity : FlutterActivity() {
                 true
             }
             "saveMemory" -> runDb(result) {
-                db.saveMemory(
-                    keyName = call.argument<String>("keyName").orEmpty(),
-                    content = call.argument<String>("content").orEmpty(),
+                val keyName = call.argument<String>("keyName").orEmpty()
+                val content = call.argument<String>("content").orEmpty()
+                val id = db.saveMemory(
+                    keyName = keyName,
+                    content = content,
                     memoryType = call.argument<String>("memoryType") ?: "general",
                 )
+                if (keyName == "reminders_v1" && content.contains("\"PENDING\"")) {
+                    db.putSetting("scheduler_enabled", "1")
+                    runCatching { JarvisJobSchedulerService.schedulePeriodic(applicationContext, 15) }
+                }
+                id
             }
             "searchMemories" -> runDb(result) {
                 db.searchMemories(call.argument<String>("query").orEmpty(), call.argument<Int>("limit") ?: 20)
@@ -562,15 +583,27 @@ class MainActivity : FlutterActivity() {
                     putExtra(JarvisScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
                     putExtra(JarvisScreenCaptureService.EXTRA_RESULT_DATA, data)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(svcIntent)
-                } else {
-                    startService(svcIntent)
+                val launched = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(svcIntent)
+                    } else {
+                        startService(svcIntent)
+                    }
+                    true
+                }.getOrElse { err ->
+                    cb?.success(mapOf("active" to false, "detail" to "Could not start Screen Vision: ${err.message ?: "blocked"}"))
+                    false
                 }
-                // Give service a brief moment to call startForeground and enter active state.
-                ioExecutor.execute {
-                    Thread.sleep(250)
-                    runOnUiThread { cb?.success(JarvisScreenCaptureService.statusMap()) }
+                if (launched) {
+                    // Wait up to 1.5s for MediaProjection + VirtualDisplay setup on slower devices.
+                    ioExecutor.execute {
+                        var waited = 0
+                        while (!JarvisScreenCaptureService.isActive() && waited < 1500) {
+                            runCatching { Thread.sleep(100) }
+                            waited += 100
+                        }
+                        runOnUiThread { cb?.success(JarvisScreenCaptureService.statusMap()) }
+                    }
                 }
             } else {
                 cb?.success(mapOf("active" to false, "detail" to "Screen sharing was cancelled."))

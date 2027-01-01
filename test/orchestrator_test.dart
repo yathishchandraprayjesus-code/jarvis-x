@@ -1387,4 +1387,41 @@ void main() {
       expect(brief.customizedPrompt, contains('USA and UK Christian streetwear'));
     });
   });
+
+  group('Audit recovery fixes: short replies, unshadowed resume & recognizerPackage', () {
+    test('VoiceStatus parses recognizer_package accurately', () {
+      final st = VoiceStatus.fromMap({
+        'state': 'IDLE',
+        'recognizer_available': true,
+        'recognizer_package': 'com.google.android.googlequicksearchbox',
+      });
+      expect(st.recognizerAvailable, isTrue);
+      expect(st.recognizerPackage, 'com.google.android.googlequicksearchbox');
+    });
+
+    test('Short replies "yes", "do it", and "no" resolve pending approvals honestly', () async {
+      bridge.contactsResult = {
+        'ok': true,
+        'count': 1,
+        'matches': [
+          {'name': 'John Doe', 'phone': '+919999900001'},
+        ],
+      };
+      await orchestrator.setMessagingPolicy(MessagingPolicy.alwaysAsk);
+      await orchestrator.submitUserMessage('Tell Mom I am coming');
+      expect(orchestrator.messages.last.approval, isNotNull);
+      await orchestrator.submitUserMessage('no');
+      expect(orchestrator.messages.last.statusBadge, 'Cancelled');
+
+      await orchestrator.submitUserMessage('Tell Mom I reached');
+      expect(orchestrator.messages.last.approval, isNotNull);
+      await orchestrator.submitUserMessage('do it');
+      expect(bridge.calls.any((c) => c.startsWith('whatsapp:')), isTrue);
+    });
+
+    test('Bare "resume" routes to media resume when no task or workflow is paused', () async {
+      await orchestrator.submitUserMessage('resume');
+      expect(bridge.calls.any((c) => c == 'media:resume'), isTrue);
+    });
+  });
 }

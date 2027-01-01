@@ -193,14 +193,27 @@ class TasksSheet extends StatelessWidget {
                           for (final r in orchestrator.reminders.items.take(4))
                             Padding(
                               padding: const EdgeInsets.only(bottom: 6),
-                              child: Text(
-                                '• [${r.status}] ${r.title}${r.lastResult.isNotEmpty ? ' — ${r.lastResult}' : ''}',
-                                style: TextStyle(
-                                  color: r.status == 'DEFERRED_LOCKED'
-                                      ? JarvisTheme.warning
-                                      : JarvisTheme.textSecondary,
-                                  fontSize: 11,
-                                ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '• [${r.status}] ${r.title}${r.lastResult.isNotEmpty ? ' — ${r.lastResult}' : ''}',
+                                      style: TextStyle(
+                                        color: r.status == 'DEFERRED_LOCKED'
+                                            ? JarvisTheme.warning
+                                            : JarvisTheme.textSecondary,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ),
+                                  if (r.isPending)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.close_rounded, size: 15, color: JarvisTheme.textSecondary),
+                                      tooltip: 'Cancel reminder',
+                                      onPressed: () => orchestrator.reminders.cancelReminder(r.id),
+                                    ),
+                                ],
                               ),
                             ),
                         ],
@@ -466,9 +479,9 @@ class _TaskCard extends StatelessWidget {
                     child: const Text('Pause', style: TextStyle(fontSize: 12)),
                   ),
                 if (task.status == TaskStatus.paused && !orchestrator.scheduler.canRetryTask(task))
-                  TextButton(
-                    onPressed: () => orchestrator.scheduler.resumeTask(task.id),
-                    child: const Text('Resume', style: TextStyle(fontSize: 12)),
+                  const Text(
+                    'Re-run command',
+                    style: TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
                   ),
                 if (orchestrator.scheduler.canRetryTask(task))
                   TextButton(

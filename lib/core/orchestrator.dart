@@ -50,7 +50,11 @@ class AssistantOrchestrator extends ChangeNotifier {
       );
     };
     reminders.onExecuteReminder = (item) async {
-      await _handleDirectLocalCommand(item.command, fromVoice: false);
+      if (_aiConfig.configured && !_busy) {
+        await submitUserMessage(item.command, fromVoice: false);
+      } else {
+        await _handleDirectLocalCommand(item.command, fromVoice: false);
+      }
       return _messages.isNotEmpty ? _messages.last.content : 'Executed "${item.command}".';
     };
     reminders.onReminderReport = (item, message) {
@@ -149,6 +153,7 @@ class AssistantOrchestrator extends ChangeNotifier {
   VoiceStatus _voice = const VoiceStatus();
   ScreenVisionStatus _vision = const ScreenVisionStatus();
   AiConfigStatus _aiConfig = const AiConfigStatus();
+  String _lastForegroundPackage = '';
   bool _busy = false;
   bool _speakReplies = true;
   bool _voiceCallMode = false;
@@ -300,6 +305,11 @@ class AssistantOrchestrator extends ChangeNotifier {
         }
       case 'accessibility_state':
         unawaited(refreshStatus());
+      case 'foreground_app_changed':
+        final pkg = event['active_package']?.toString() ?? '';
+        if (pkg.isNotEmpty) {
+          _lastForegroundPackage = pkg;
+        }
     }
   }
 
@@ -406,7 +416,9 @@ class AssistantOrchestrator extends ChangeNotifier {
       if (micItem != null && !micItem.canAutoPrompt) {
         _voiceCallMode = false;
         _appendLocalAssistant(
-          'Microphone permission is missing. Open ${micItem.settingsHint.isEmpty ? 'App Info -> Permissions -> Microphone' : micItem.settingsHint}.',
+          micItem.isPermanentlyDenied
+              ? 'Microphone permission is blocked in Android Settings. Open ${micItem.settingsHint.isEmpty ? 'App Info -> Permissions -> Microphone' : micItem.settingsHint}.'
+              : 'Microphone permission was declined earlier. Open Settings & Permissions and tap Microphone (or ${micItem.settingsHint.isEmpty ? 'App Info -> Permissions -> Microphone' : micItem.settingsHint}) to grant it once.',
           badge: 'Mic needed',
         );
         return;
@@ -420,14 +432,15 @@ class AssistantOrchestrator extends ChangeNotifier {
         _appendLocalAssistant(
           after?.isPermanentlyDenied == true
               ? 'Microphone permission is blocked in Android Settings. Open App Info -> Permissions -> Microphone.'
-              : 'Microphone permission wasn\'t granted. Enable it in Settings whenever ready.',
+              : 'Microphone permission wasn\'t granted. Tap Mic again or enable it in Settings whenever ready.',
           badge: 'Mic needed',
         );
         return;
       }
     }
 
-    _voice = _voice.copyWith(phase: VoicePhase.listening, partialText: '', audioLevel: 0.1);
+    // Do NOT show fake green listening / audioLevel before Android fires onReadyForSpeech().
+    _voice = _voice.copyWith(phase: VoicePhase.thinking, detail: 'Starting microphone...', partialText: '', audioLevel: 0.0);
     _safeNotify();
 
     final res = await bridge.startListening(locale: _voice.locale);
@@ -446,8 +459,17 @@ class AssistantOrchestrator extends ChangeNotifier {
                 transcript.contains('ఆపేయ్') ||
                 transcript.contains('బంద్ చెయ్'))) {
           _voiceCallMode = false;
-          _voice = _voice.copyWith(phase: VoicePhase.idle);
+          _voice = _voice.copyWith(phase: VoicePhase.idle, detail: '');
           _appendLocalAssistant('Voice call ended.', badge: 'Ended');
+          return;
+        }
+        if (_busy) {
+          _appendLocalAssistant(
+            'Heard "$transcript" while finishing the previous step. Send it again in a second.',
+            badge: 'Busy',
+          );
+          _voice = _voice.copyWith(phase: VoicePhase.idle, detail: '');
+          _safeNotify();
           return;
         }
         await submitUserMessage(transcript, fromVoice: true);
@@ -460,7 +482,7 @@ class AssistantOrchestrator extends ChangeNotifier {
       final msg = res['error_message']?.toString() ?? 'Could not capture speech.';
       _appendLocalAssistant(msg, badge: 'Mic error');
     }
-    _voice = _voice.copyWith(phase: VoicePhase.idle);
+    _voice = _voice.copyWith(phase: VoicePhase.idle, detail: '');
     _safeNotify();
   }
 
@@ -909,7 +931,64 @@ class AssistantOrchestrator extends ChangeNotifier {
       return;
     }
 
-    if (lower == 'continue' || lower == 'continue workflow' || lower == 'resume' || text.contains('కొనసాగించు')) {
+    if (lower == 'yes' ||
+        lower == 'do it' ||
+        lower == 'go ahead' ||
+        lower == 'ok do it' ||
+        lower == 'approve' ||
+        lower == 'confirmed') {
+      final pendingApprovalMsg = _messages
+          .reversed
+          .where((m) => m.approval != null && m.approvalDecision == null)
+          .firstOrNull;
+      if (pendingApprovalMsg != null) {
+        await resolveApproval(pendingApprovalMsg.approval!, approved: true);
+        return;
+      }
+      final pausedTask = scheduler.tasks
+          .where((t) => t.status == TaskStatus.paused && scheduler.canRetryTask(t))
+          .firstOrNull;
+      if (pausedTask != null) {
+        await scheduler.resumeTask(pausedTask.id);
+        await _appendPersistedAssistant(
+          'Resumed "${pausedTask.title}".',
+          badge: 'Resumed',
+          speak: shouldSpeak,
+        );
+        return;
+      }
+      final res = await tools.dispatch('continue_latest_workflow', {});
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'No pending approval or paused task found right now.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'no' || lower == 'cancel that' || lower == 'reject') {
+      final pendingApprovalMsg = _messages
+          .reversed
+          .where((m) => m.approval != null && m.approvalDecision == null)
+          .firstOrNull;
+      if (pendingApprovalMsg != null) {
+        await resolveApproval(pendingApprovalMsg.approval!, approved: false);
+        return;
+      }
+      await _appendPersistedAssistant(
+        'Nothing pending to cancel.',
+        badge: 'Idle',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    final hasPausedOrIncomplete = scheduler.tasks.any((t) => t.status == TaskStatus.paused && scheduler.canRetryTask(t)) ||
+        delegation.workflows.any((w) => w.stage != DelegationStage.completed);
+    if (lower == 'continue' ||
+        lower == 'continue workflow' ||
+        (lower == 'resume' && hasPausedOrIncomplete) ||
+        text.contains('కొనసాగించు')) {
       final resumedIds = <String>[];
       for (final t in scheduler.tasks.where((t) => t.status == TaskStatus.paused && scheduler.canRetryTask(t)).toList()) {
         final ok = await scheduler.resumeTask(t.id);
@@ -1335,6 +1414,9 @@ class AssistantOrchestrator extends ChangeNotifier {
       final scr = await bridge.inspectScreen();
       if (scr['ok'] == true && (scr['active_package']?.toString().isNotEmpty == true)) {
         foreground = scr['active_package'].toString();
+        _lastForegroundPackage = foreground;
+      } else if (_lastForegroundPackage.isNotEmpty) {
+        foreground = _lastForegroundPackage;
       }
     }
     final latestWf = delegation.workflows.firstOrNull;
@@ -1435,7 +1517,14 @@ ${supervisor.toPromptContext()}
     );
     _safeNotify();
     if (speak) {
-      await bridge.speak(text);
+      final speakRes = await bridge.speak(text);
+      if (speakRes['ok'] == false && _voiceCallMode && !_disposed) {
+        unawaited(Future<void>.delayed(const Duration(milliseconds: 260), () {
+          if (_voiceCallMode && !_busy && _voice.phase != VoicePhase.listening && !_disposed) {
+            unawaited(handleMicButtonTap());
+          }
+        }));
+      }
     } else if (_voiceCallMode && !_disposed) {
       unawaited(Future<void>.delayed(const Duration(milliseconds: 260), () {
         if (_voiceCallMode && !_busy && _voice.phase != VoicePhase.listening && !_disposed) {

@@ -109,7 +109,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   if (urgentAlert != null)
                     GestureDetector(
                       onTap: () {
-                        if (urgentAlert.id == 'failed_tasks' || urgentAlert.id.startsWith('stuck_')) {
+                        if (urgentAlert.id == 'failed_tasks' ||
+                            urgentAlert.id.startsWith('stuck_') ||
+                            urgentAlert.id.startsWith('wf_fail_')) {
                           _openTasks();
                         } else if (urgentAlert.id.startsWith('mon_')) {
                           _openBusiness();
