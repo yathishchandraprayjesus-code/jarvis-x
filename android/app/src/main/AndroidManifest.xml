@@ -26,6 +26,14 @@
         <package android:name="com.android.chrome" />
         <package android:name="com.google.android.youtube" />
         <package android:name="com.instagram.android" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.facebook.orca" />
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.pinterest" />
+        <package android:name="com.twitter.android" />
+        <package android:name="com.linkedin.android" />
+        <package android:name="org.telegram.messenger" />
+        <package android:name="com.google.android.apps.maps" />
         <package android:name="com.google.android.gm" />
         <package android:name="com.adobe.spark.post" />
         <package android:name="com.openai.chatgpt" />

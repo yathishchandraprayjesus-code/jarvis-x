@@ -84,6 +84,20 @@ void main() {
     );
     expect(find.text('Operator & Learned Preferences'), findsOneWidget);
 
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Appearance & Theme'));
+    expect(find.text('Appearance & Theme'), findsOneWidget);
+    expect(find.text('Midnight Teal'), findsOneWidget);
+    expect(find.text('Clean Light'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Media Library'));
+    expect(find.text('Media Library'), findsOneWidget);
+    expect(find.text('Add Photo / Video'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Save Memory'));
+    expect(find.text('Memory Controls'), findsOneWidget);
+    expect(find.text('Save Memory'), findsOneWidget);
+
     Navigator.of(tester.element(find.byType(BottomSheet))).pop();
     await tester.pumpAndSettle();
 

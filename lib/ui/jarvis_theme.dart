@@ -1,5 +1,22 @@
 import 'package:material_ui/material_ui.dart';
 
+enum JarvisThemePreset {
+  midnightTeal('Midnight Teal'),
+  deepViolet('Deep Violet'),
+  graphiteGold('Graphite Gold'),
+  cleanLight('Clean Light');
+
+  const JarvisThemePreset(this.label);
+  final String label;
+
+  static JarvisThemePreset fromWire(String? raw) {
+    for (final p in JarvisThemePreset.values) {
+      if (p.name == raw) return p;
+    }
+    return JarvisThemePreset.midnightTeal;
+  }
+}
+
 /// Calm, minimal, Muse-inspired design tokens — zero heavy glass blur stacks
 /// so animations stay crisp and responsive on Samsung One UI 6 devices.
 class JarvisTheme {
@@ -18,51 +35,102 @@ class JarvisTheme {
   static const Color danger = Color(0xFFF27D72);
   static const Color userBubble = Color(0xFF202938);
 
-  static ThemeData dark() {
-    const scheme = ColorScheme.dark(
-      surface: surface,
-      primary: accent,
-      secondary: thinking,
+  static ThemeData dark() => forPreset(JarvisThemePreset.midnightTeal);
+
+  static ThemeData forPreset(JarvisThemePreset preset) {
+    final (scaffold, surf, raised, bdr, primary, sec, onSurf, onPrim, bright) = switch (preset) {
+      JarvisThemePreset.midnightTeal => (
+          bg,
+          surface,
+          surfaceRaised,
+          border,
+          accent,
+          thinking,
+          textPrimary,
+          const Color(0xFF08201E),
+          Brightness.dark,
+        ),
+      JarvisThemePreset.deepViolet => (
+          const Color(0xFF0D0A14),
+          const Color(0xFF171324),
+          const Color(0xFF211B33),
+          const Color(0xFF2E2646),
+          const Color(0xFFB794F6),
+          const Color(0xFF63D2FF),
+          const Color(0xFFF4F1FA),
+          const Color(0xFF1D0D36),
+          Brightness.dark,
+        ),
+      JarvisThemePreset.graphiteGold => (
+          const Color(0xFF111214),
+          const Color(0xFF1A1C20),
+          const Color(0xFF24272D),
+          const Color(0xFF32363E),
+          const Color(0xFFE7C16D),
+          const Color(0xFF8FB8DE),
+          const Color(0xFFF5F3EE),
+          const Color(0xFF251B04),
+          Brightness.dark,
+        ),
+      JarvisThemePreset.cleanLight => (
+          const Color(0xFFF4F6F9),
+          const Color(0xFFFFFFFF),
+          const Color(0xFFECEFF4),
+          const Color(0xFFD5DCE6),
+          const Color(0xFF0D7C72),
+          const Color(0xFF4F5BD5),
+          const Color(0xFF141820),
+          const Color(0xFFFFFFFF),
+          Brightness.light,
+        ),
+    };
+    final scheme = ColorScheme(
+      brightness: bright,
+      primary: primary,
+      onPrimary: onPrim,
+      secondary: sec,
+      onSecondary: bright == Brightness.dark ? onSurf : Colors.white,
       error: danger,
-      onSurface: textPrimary,
-      onPrimary: Color(0xFF08201E),
+      onError: Colors.white,
+      surface: surf,
+      onSurface: onSurf,
     );
     return ThemeData(
       useMaterial3: true,
-      brightness: Brightness.dark,
+      brightness: bright,
       colorScheme: scheme,
-      scaffoldBackgroundColor: bg,
-      dividerColor: border,
+      scaffoldBackgroundColor: scaffold,
+      dividerColor: bdr,
       fontFamily: 'sans-serif',
-      appBarTheme: const AppBarTheme(
-        backgroundColor: bg,
-        foregroundColor: textPrimary,
+      appBarTheme: AppBarTheme(
+        backgroundColor: scaffold,
+        foregroundColor: onSurf,
         elevation: 0,
         scrolledUnderElevation: 0,
       ),
-      bottomSheetTheme: const BottomSheetThemeData(
-        backgroundColor: surface,
-        modalBackgroundColor: surface,
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: surf,
+        modalBackgroundColor: surf,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
+        shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: surfaceRaised,
-        hintStyle: const TextStyle(color: textSecondary, fontSize: 15),
+        fillColor: raised,
+        hintStyle: TextStyle(color: bright == Brightness.dark ? textSecondary : const Color(0xFF5D6776), fontSize: 15),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(18),
-          borderSide: const BorderSide(color: border),
+          borderSide: BorderSide(color: bdr),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(18),
-          borderSide: const BorderSide(color: border),
+          borderSide: BorderSide(color: bdr),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(18),
-          borderSide: const BorderSide(color: accent, width: 1.2),
+          borderSide: BorderSide(color: primary, width: 1.2),
         ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       ),

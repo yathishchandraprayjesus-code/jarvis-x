@@ -39,11 +39,14 @@ class _JarvisXAppState extends State<JarvisXApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'JARVIS X',
-      debugShowCheckedModeBanner: false,
-      theme: JarvisTheme.dark(),
-      home: HomeScreen(orchestrator: _orchestrator),
+    return ListenableBuilder(
+      listenable: _orchestrator,
+      builder: (context, _) => MaterialApp(
+        title: 'JARVIS X',
+        debugShowCheckedModeBanner: false,
+        theme: JarvisTheme.forPreset(_orchestrator.themePreset),
+        home: HomeScreen(orchestrator: _orchestrator),
+      ),
     );
   }
 }

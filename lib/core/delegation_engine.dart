@@ -259,6 +259,144 @@ class DelegationEngine extends ChangeNotifier {
     ));
   }
 
+  /// Decomposes multi-video requests (e.g. "Create three product videos, edit
+  /// them, prepare captions and publish them") into tracked dependent steps
+  /// without silently dropping work or restarting finished stages.
+  Future<DelegatedWorkflow> runBatchVideoCampaign({
+    required String objective,
+    int videoCount = 3,
+    String platform = 'instagram',
+    String storefrontUrl = '',
+    AdaptivePromptEngine? promptEngine,
+  }) async {
+    final count = videoCount.clamp(1, 5);
+    final effectiveUrl = storefrontUrl.trim().isNotEmpty
+        ? storefrontUrl.trim()
+        : 'https://grace-of-lord-shop.fourthwall.com';
+    final existingActive = _workflows.where((w) =>
+        w.objective.toLowerCase() == objective.trim().toLowerCase() &&
+        w.stage != DelegationStage.completed &&
+        w.stage != DelegationStage.failed).firstOrNull;
+    if (existingActive != null) {
+      return existingActive;
+    }
+
+    final wfId = 'wf_batch_${DateTime.now().millisecondsSinceEpoch}';
+    final steps = <DelegationStep>[
+      const DelegationStep(
+        id: 'audit',
+        title: 'Inspect real storefront products & assets',
+        targetTool: 'audit_fourthwall_storefront',
+      ),
+      for (var i = 1; i <= count; i++)
+        DelegationStep(
+          id: 'flow_video_$i',
+          title: 'Video $i: Google Flow generation prompt',
+          targetTool: 'open_google_flow_workflow',
+          dependsOn: const ['audit'],
+        ),
+      DelegationStep(
+        id: 'capcut_edit',
+        title: 'Edit & sequence $count clip(s) in CapCut',
+        targetTool: 'open_capcut_workflow',
+        dependsOn: [for (var i = 1; i <= count; i++) 'flow_video_$i'],
+      ),
+      DelegationStep(
+        id: 'captions',
+        title: 'Prepare captions & hashtags (zero budget)',
+        targetTool: 'generate_social_content_pack',
+        dependsOn: const ['audit'],
+      ),
+      DelegationStep(
+        id: 'publish_$platform',
+        title: 'Stage on $platform (requires user approval to publish)',
+        targetTool: 'open_social_post_workflow',
+        dependsOn: const ['capcut_edit', 'captions'],
+      ),
+    ];
+
+    var wf = DelegatedWorkflow(
+      id: wfId,
+      title: 'Batch Campaign ($count videos -> $platform)',
+      objective: objective,
+      stage: DelegationStage.planning,
+      steps: steps,
+      storefrontUrl: effectiveUrl,
+      includeVideo: true,
+    );
+    await _save(wf);
+
+    final auditRes = await _retryOnce(() => _bridge.auditFourthwallStorefront(effectiveUrl));
+    final auditOk = auditRes['ok'] == true;
+    final sampled = (auditRes['sampled_products'] as List?)?.whereType<Map>().toList() ?? [];
+    final productSummary = sampled.isNotEmpty
+        ? sampled.map((p) => '${p['title']} (${p['price'] ?? ''} ${p['currency'] ?? ''})'.trim()).join(', ')
+        : 'no readable product metadata yet';
+    wf = _updateStep(
+      wf,
+      'audit',
+      status: auditOk ? 'VERIFIED' : 'FAILED',
+      outputSummary: auditRes['reason']?.toString() ?? 'Audit failed.',
+      verified: auditOk,
+    );
+    wf = wf.copyWith(productSummary: productSummary, stage: DelegationStage.working);
+
+    final angles = ['hero close-up hook', 'lifestyle street shot', 'detail & fabric story'];
+    for (var i = 1; i <= count; i++) {
+      final angle = angles[(i - 1) % angles.length];
+      final spec = promptEngine?.customizePrompt(
+        rawInstruction: '$objective — clip $i ($angle)',
+        taskType: 'video_generation',
+        targetTool: 'google_flow',
+        productSummary: productSummary,
+        storefrontUrl: effectiveUrl,
+      );
+      final vp = spec?.customizedPrompt ??
+          'Clip $i ($angle) for GRACE OF LORD premium Christian streetwear. Product: $productSummary. 9:16 vertical, natural daylight, US/UK audience.';
+      wf = _updateStep(
+        wf,
+        'flow_video_$i',
+        status: 'WAITING_USER',
+        outputSummary: 'Staged clip $i ($angle) prompt for Google Flow — generate & export in Flow.',
+        customizedPrompt: vp,
+        verified: false,
+      );
+    }
+
+    final pack = buildOrganicContentPack(
+      sampledProducts: sampled,
+      objective: objective,
+      storefrontUrl: effectiveUrl,
+    );
+    wf = _updateStep(
+      wf,
+      'captions',
+      status: auditOk ? 'VERIFIED' : 'WAITING_USER',
+      outputSummary: 'Prepared factual US/UK caption & hashtag pack for $platform.',
+      capturedOutput: pack,
+      verified: auditOk,
+    );
+    wf = _updateStep(
+      wf,
+      'capcut_edit',
+      status: 'PENDING',
+      outputSummary: 'Waiting for Google Flow clip export(s) before opening CapCut multi-clip edit.',
+      verified: false,
+    );
+    wf = _updateStep(
+      wf,
+      'publish_$platform',
+      status: 'WAITING_USER',
+      outputSummary: 'Public posting requires your explicit approval after CapCut export is verified.',
+      verified: false,
+    );
+
+    wf = wf.copyWith(contentPack: pack);
+    wf = _finalizeReview(wf);
+    await _save(wf);
+    return wf;
+  }
+
   Future<DelegatedWorkflow?> retryWorkflow(
     String id, {
     AdaptivePromptEngine? promptEngine,

@@ -323,6 +323,7 @@ class FakeJarvisBridge implements JarvisBridge {
   Future<Map<String, dynamic>> launchCapCutWorkflow({
     required String brief,
     String? videoFilename,
+    List<String> extraMediaFilenames = const [],
   }) async {
     calls.add('capcut:$brief');
     if (!capCutInstalled) {
@@ -336,8 +337,50 @@ class FakeJarvisBridge implements JarvisBridge {
       'ok': true,
       'status': 'OPENED_EXTERNAL_AWAITING_EXPORT',
       'started_at_ms': 1700000002000,
+      'media_count': (videoFilename != null ? 1 : 0) + extraMediaFilenames.length,
       'reason': 'Opened CapCut with your editing brief on clipboard.',
     };
+  }
+
+  List<Map<String, dynamic>> workspaceAssets = [];
+
+  @override
+  Future<Map<String, dynamic>> launchSocialPostWorkflow({
+    required String platform,
+    required String caption,
+    String? mediaFilename,
+  }) async {
+    calls.add('social:$platform:${mediaFilename ?? ''}');
+    return {
+      'ok': true,
+      'status': 'OPENED_PLATFORM_AWAITING_PUBLISH',
+      'platform': platform,
+      'verified_published': false,
+      'reason': 'Opened $platform with caption on clipboard (awaiting manual Post).',
+    };
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listWorkspaceAssets() async =>
+      List<Map<String, dynamic>>.from(workspaceAssets);
+
+  @override
+  Future<bool> deleteWorkspaceAsset(String filename) async {
+    final before = workspaceAssets.length;
+    workspaceAssets.removeWhere((a) => a['name'] == filename);
+    return workspaceAssets.length < before;
+  }
+
+  @override
+  Future<Map<String, dynamic>> pickWorkspaceMedia() async {
+    final added = {
+      'name': 'user_image_test.jpg',
+      'kind': 'image',
+      'size_bytes': 24576,
+      'source': 'user_upload',
+    };
+    workspaceAssets.insert(0, added);
+    return {'ok': true, ...added, 'reason': 'Added user_image_test.jpg.'};
   }
 
   @override

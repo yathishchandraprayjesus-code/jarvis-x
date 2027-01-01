@@ -6,6 +6,7 @@ import 'package:jarvis_x_android/core/ai_supervisor.dart';
 import 'package:jarvis_x_android/core/models.dart';
 import 'package:jarvis_x_android/core/orchestrator.dart';
 import 'package:jarvis_x_android/core/resource_scheduler.dart';
+import 'package:jarvis_x_android/ui/jarvis_theme.dart';
 
 import 'fake_bridge.dart';
 
@@ -1422,6 +1423,132 @@ void main() {
     test('Bare "resume" routes to media resume when no task or workflow is paused', () async {
       await orchestrator.submitUserMessage('resume');
       expect(bridge.calls.any((c) => c == 'media:resume'), isTrue);
+    });
+  });
+
+  group('Master repair: theme, media, memories, batch video, social, dev diagnostics & contacts', () {
+    test('Theme preset persists across orchestrator reload', () async {
+      expect(orchestrator.themePreset, JarvisThemePreset.midnightTeal);
+      await orchestrator.setThemePreset(JarvisThemePreset.graphiteGold);
+      expect(orchestrator.themePreset, JarvisThemePreset.graphiteGold);
+
+      final reloaded = AssistantOrchestrator(bridge: bridge);
+      addTearDown(reloaded.dispose);
+      await reloaded.initialize();
+      expect(reloaded.themePreset, JarvisThemePreset.graphiteGold);
+    });
+
+    test('Media library pick and delete update mediaAssets state', () async {
+      expect(orchestrator.mediaAssets, isEmpty);
+      final addRes = await orchestrator.pickAndAddMedia();
+      expect(addRes['ok'], isTrue);
+      expect(orchestrator.mediaAssets.length, 1);
+      expect(orchestrator.mediaAssets.first['name'], 'user_image_test.jpg');
+
+      final deleted = await orchestrator.deleteMediaAsset('user_image_test.jpg');
+      expect(deleted, isTrue);
+      expect(orchestrator.mediaAssets, isEmpty);
+    });
+
+    test('User memory save and delete update memories state', () async {
+      final id = await orchestrator.saveUserMemory('brand_tone', 'Calm, faith-forward, minimal');
+      expect(id, isNotEmpty);
+      expect(orchestrator.memories.any((m) => m['key_name'] == 'brand_tone'), isTrue);
+
+      final deleted = await orchestrator.deleteUserMemory(id);
+      expect(deleted, isTrue);
+      expect(orchestrator.memories.any((m) => m['key_name'] == 'brand_tone'), isFalse);
+    });
+
+    test('Batch multi-video campaign decomposes steps and guards against duplicate active runs', () async {
+      await orchestrator.submitUserMessage('Create three product videos, edit them, prepare captions and publish them');
+      expect(orchestrator.delegation.workflows, hasLength(1));
+      final wf = orchestrator.delegation.workflows.first;
+      expect(wf.steps.map((s) => s.id), containsAll([
+        'audit',
+        'flow_video_1',
+        'flow_video_2',
+        'flow_video_3',
+        'capcut_edit',
+        'captions',
+        'publish_instagram',
+      ]));
+
+      // Repeating identical active objective returns existing workflow without duplicating.
+      final second = await orchestrator.delegation.runBatchVideoCampaign(
+        objective: wf.objective,
+        videoCount: 3,
+        platform: 'instagram',
+        storefrontUrl: orchestrator.business.storefrontUrl,
+        promptEngine: orchestrator.promptEngine,
+      );
+      expect(second.id, wf.id);
+      expect(orchestrator.delegation.workflows, hasLength(1));
+    });
+
+    test('open_social_post_workflow stages post honestly without claiming published', () async {
+      await orchestrator.pickAndAddMedia();
+      await orchestrator.submitUserMessage('post to instagram Crown Hoodie drop');
+      expect(bridge.calls.any((c) => c == 'social:instagram:user_image_test.jpg'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Ready to post');
+      expect(orchestrator.messages.last.content, contains('Not marked published'));
+
+      final direct = await orchestrator.tools.dispatch('open_social_post_workflow', {
+        'platform': 'youtube',
+        'caption': 'New drop',
+      });
+      expect(direct.payload['verified_published'], isFalse);
+      expect(direct.payload['status'], 'OPENED_PLATFORM_AWAITING_PUBLISH');
+    });
+
+    test('"Fix the JARVIS X project" saves factual diagnostic packet without fabricating external chats', () async {
+      await orchestrator.submitUserMessage('Fix the JARVIS X project');
+      expect(bridge.storedMemories.containsKey('jarvis_dev_diagnostics'), isTrue);
+      final text = orchestrator.messages.last.content;
+      expect(text, contains('no fabricated Antigravity chat'));
+      expect(text, contains('Permissions:'));
+      expect(text, contains('Voice:'));
+    });
+
+    test('"Prepare Muse review" opens Muse with factual snapshot and never fakes a reply', () async {
+      await orchestrator.submitUserMessage('Prepare Muse review');
+      expect(bridge.calls.any((c) => c.startsWith('muse:')), isTrue);
+      expect(orchestrator.messages.last.content, contains('No Muse response was fabricated'));
+    });
+
+    test('Ambiguous or low-confidence fuzzy contact search asks for choice with match scores', () async {
+      bridge.contactsResult = {
+        'ok': true,
+        'ambiguous': true,
+        'count': 2,
+        'matches': [
+          {'name': 'Rahul Kumar', 'phone': '+919999900011', 'score': 82, 'match_reason': 'token'},
+          {'name': 'Raahul Varma', 'phone': '+919999900022', 'score': 76, 'match_reason': 'phonetic'},
+        ],
+      };
+      final dial = await orchestrator.tools.dispatch('dial_contact', {'contact_name': 'Rahul'});
+      expect(dial.payload['ok'], isFalse);
+      expect(dial.payload['reason'].toString(), contains('Rahul Kumar'));
+      expect(dial.payload['reason'].toString(), contains('phonetic'));
+      expect(dial.payload['reason'].toString(), contains('82%'));
+
+      final wa = await orchestrator.tools.dispatch('send_whatsapp_message', {
+        'contact_name': 'Rahul',
+        'message': 'Hi',
+      });
+      expect(wa.payload['ok'], isFalse);
+      expect(wa.payload['reason'].toString(), contains('Raahul Varma'));
+      expect(bridge.calls.any((c) => c.startsWith('whatsapp:')), isFalse);
+    });
+
+    test('open_capcut_workflow forwards extra_media_filenames accurately', () async {
+      final res = await orchestrator.tools.dispatch('open_capcut_workflow', {
+        'brief': 'Sequence 3 clips',
+        'video_filename': 'clip1.mp4',
+        'extra_media_filenames': ['clip2.mp4', 'clip3.mp4'],
+      });
+      expect(res.payload['ok'], isTrue);
+      expect(res.payload['media_count'], 3);
     });
   });
 }

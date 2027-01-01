@@ -62,11 +62,20 @@ abstract class JarvisBridge {
   Future<Map<String, dynamic>> launchCapCutWorkflow({
     required String brief,
     String? videoFilename,
+    List<String> extraMediaFilenames = const [],
   });
   Future<Map<String, dynamic>> launchAdobeExpressWorkflow({
     required String brief,
     String? productImageName,
   });
+  Future<Map<String, dynamic>> launchSocialPostWorkflow({
+    required String platform,
+    required String caption,
+    String? mediaFilename,
+  });
+  Future<List<Map<String, dynamic>>> listWorkspaceAssets();
+  Future<bool> deleteWorkspaceAsset(String filename);
+  Future<Map<String, dynamic>> pickWorkspaceMedia();
   Future<Map<String, dynamic>> dialContact({
     required String phoneNumber,
     String? displayName,
@@ -382,10 +391,13 @@ class MethodChannelJarvisBridge implements JarvisBridge {
   Future<Map<String, dynamic>> launchCapCutWorkflow({
     required String brief,
     String? videoFilename,
+    List<String> extraMediaFilenames = const [],
   }) {
     return _invokeMap('launchCapCutWorkflow', {
       'brief': brief,
       'videoFilename': ?videoFilename,
+      if (extraMediaFilenames.isNotEmpty)
+        'extraMediaFilenames': extraMediaFilenames,
     });
   }
 
@@ -399,6 +411,33 @@ class MethodChannelJarvisBridge implements JarvisBridge {
       'productImageName': ?productImageName,
     });
   }
+
+  @override
+  Future<Map<String, dynamic>> launchSocialPostWorkflow({
+    required String platform,
+    required String caption,
+    String? mediaFilename,
+  }) {
+    return _invokeMap('launchSocialPostWorkflow', {
+      'platform': platform,
+      'caption': caption,
+      'mediaFilename': ?mediaFilename,
+    });
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listWorkspaceAssets() async {
+    final raw = await _channel.invokeMethod<List<dynamic>>('listWorkspaceAssets') ?? [];
+    return raw.whereType<Map<Object?, Object?>>().map(_stringKeyMap).toList();
+  }
+
+  @override
+  Future<bool> deleteWorkspaceAsset(String filename) async {
+    return await _channel.invokeMethod<bool>('deleteWorkspaceAsset', {'filename': filename}) ?? false;
+  }
+
+  @override
+  Future<Map<String, dynamic>> pickWorkspaceMedia() => _invokeMap('pickWorkspaceMedia');
 
   @override
   Future<Map<String, dynamic>> dialContact({

@@ -15,6 +15,7 @@ import 'native_bridge.dart';
 import 'proactive_monitor.dart';
 import 'reminder_engine.dart';
 import 'resource_scheduler.dart';
+import '../ui/jarvis_theme.dart';
 import 'tool_registry.dart';
 
 /// Central Assistant Orchestrator (preserves AiHttpBridge.kt untouched).
@@ -150,6 +151,9 @@ class AssistantOrchestrator extends ChangeNotifier {
   List<PermissionItem> _permissions = [];
   List<Map<String, dynamic>> _aiApps = [];
   List<Map<String, dynamic>> _automations = [];
+  List<Map<String, dynamic>> _mediaAssets = [];
+  List<Map<String, dynamic>> _memories = [];
+  JarvisThemePreset _themePreset = JarvisThemePreset.midnightTeal;
   VoiceStatus _voice = const VoiceStatus();
   ScreenVisionStatus _vision = const ScreenVisionStatus();
   AiConfigStatus _aiConfig = const AiConfigStatus();
@@ -163,6 +167,9 @@ class AssistantOrchestrator extends ChangeNotifier {
   List<PermissionItem> get permissions => List.unmodifiable(_permissions);
   List<Map<String, dynamic>> get aiApps => List.unmodifiable(_aiApps);
   List<Map<String, dynamic>> get automations => List.unmodifiable(_automations);
+  List<Map<String, dynamic>> get mediaAssets => List.unmodifiable(_mediaAssets);
+  List<Map<String, dynamic>> get memories => List.unmodifiable(_memories);
+  JarvisThemePreset get themePreset => _themePreset;
   VoiceStatus get voice => _voice;
   ScreenVisionStatus get vision => _vision;
   AiConfigStatus get aiConfig => _aiConfig;
@@ -224,6 +231,9 @@ class AssistantOrchestrator extends ChangeNotifier {
       bridge.listResolvedApprovalIds(),
       bridge.discoverAiApps(),
       bridge.listAutomations(limit: 30),
+      bridge.getSetting('ui_theme_preset'),
+      bridge.listWorkspaceAssets(),
+      bridge.searchMemories('', limit: 40),
       policy.load(),
       scheduler.loadPersisted(),
       delegation.loadPersisted(),
@@ -242,6 +252,9 @@ class AssistantOrchestrator extends ChangeNotifier {
     _resolvedApprovalIds.addAll(results[5] as List<String>);
     _aiApps = results[6] as List<Map<String, dynamic>>;
     _automations = results[7] as List<Map<String, dynamic>>;
+    _themePreset = JarvisThemePreset.fromWire(results[8] as String?);
+    _mediaAssets = results[9] as List<Map<String, dynamic>>;
+    _memories = results[10] as List<Map<String, dynamic>>;
     await supervisor.resolveOverdueDecisions();
     await reminders.processDueReminders();
     _safeNotify();
@@ -320,11 +333,51 @@ class AssistantOrchestrator extends ChangeNotifier {
     _aiConfig = await bridge.getAiConfig();
     _aiApps = await bridge.discoverAiApps();
     _automations = await bridge.listAutomations(limit: 30);
+    _mediaAssets = await bridge.listWorkspaceAssets();
+    _memories = await bridge.searchMemories('', limit: 40);
     await policy.load();
     await business.load();
     await supervisor.resolveOverdueDecisions();
     await reminders.processDueReminders();
     _safeNotify();
+  }
+
+  Future<void> setThemePreset(JarvisThemePreset preset) async {
+    _themePreset = preset;
+    await bridge.putSetting('ui_theme_preset', preset.name);
+    _safeNotify();
+  }
+
+  Future<Map<String, dynamic>> pickAndAddMedia() async {
+    final res = await bridge.pickWorkspaceMedia();
+    _mediaAssets = await bridge.listWorkspaceAssets();
+    _safeNotify();
+    return res;
+  }
+
+  Future<bool> deleteMediaAsset(String filename) async {
+    final ok = await bridge.deleteWorkspaceAsset(filename);
+    _mediaAssets = await bridge.listWorkspaceAssets();
+    _safeNotify();
+    return ok;
+  }
+
+  Future<String> saveUserMemory(String keyName, String content) async {
+    final k = keyName.trim();
+    final v = content.trim();
+    if (k.isEmpty || v.isEmpty) return '';
+    final id = await bridge.saveMemory(k, v);
+    _memories = await bridge.searchMemories('', limit: 40);
+    _safeNotify();
+    return id;
+  }
+
+  Future<bool> deleteUserMemory(String id) async {
+    if (id.trim().isEmpty) return false;
+    final ok = await bridge.deleteMemory(id);
+    _memories = await bridge.searchMemories('', limit: 40);
+    _safeNotify();
+    return ok;
   }
 
   Future<void> toggleVoiceCallMode() async {
@@ -1121,6 +1174,123 @@ class AssistantOrchestrator extends ChangeNotifier {
       return;
     }
 
+    if (lower.contains('fix the jarvis x project') ||
+        lower.contains('fix jarvis x') ||
+        lower.contains('debug jarvis x') ||
+        lower.contains('repair jarvis x')) {
+      final diagInfo = await _buildJarvisDevDiagnosticPacket();
+      final packet = diagInfo.packet;
+      await bridge.saveMemory('jarvis_dev_diagnostics', packet, memoryType: 'diagnostics');
+      _memories = await bridge.searchMemories('', limit: 40);
+      if (diagInfo.pcOnline) {
+        final collab = await tools.dispatch('run_chatgpt_antigravity_collab', {
+          'objective': 'Analyze live JARVIS X diagnostics and propose verified fixes preserving AiHttpBridge.kt and signing credentials.',
+          'project_context': packet,
+          'errors_or_logs': diagInfo.errorsSummary,
+          'max_cycles': 1,
+        });
+        await _appendPersistedAssistant(
+          'Collected live diagnostics and started ChatGPT <-> Antigravity staging. ${collab.payload['reason'] ?? ''}\n\n$packet',
+          badge: collab.statusBadge,
+          speak: shouldSpeak,
+        );
+        return;
+      }
+      final chatgptInstalled = _aiApps.any((a) => a['key'] == 'chatgpt' && a['installed'] == true);
+      if (chatgptInstalled) {
+        final res = await tools.dispatch('ask_chatgpt_review', {'prompt': packet});
+        await _appendPersistedAssistant(
+          'Collected live diagnostics and sent to ChatGPT (${res.payload['status'] ?? 'checked'}). ${res.payload['reason'] ?? ''}\n\n$packet',
+          badge: res.statusBadge,
+          speak: shouldSpeak,
+        );
+        return;
+      }
+      await _appendPersistedAssistant(
+        'Saved live JARVIS X diagnostic packet (no paired PC Companion or native ChatGPT app detected — no external reply fabricated).\n\n$packet',
+        badge: 'Diagnostics ready',
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'prepare muse review' ||
+        lower == 'share review with muse' ||
+        lower == 'muse review' ||
+        lower == 'ask muse to review') {
+      final diagInfo = await _buildJarvisDevDiagnosticPacket();
+      final reviewPrompt = 'Please perform an honest engineering review of this live JARVIS X status snapshot. '
+          'Identify reliability, UX, multitasking, and verification gaps without inventing device test results:\n${diagInfo.packet}';
+      final res = await tools.dispatch('open_muse_workflow', {'prompt': reviewPrompt});
+      await _appendPersistedAssistant(
+        'Prepared factual Muse review packet (${res.payload['status'] ?? 'staged'}). No Muse response was fabricated.\n${res.payload['reason'] ?? ''}',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    final batchVideoMatch = RegExp(
+      r'\b(?:create|make|generate|plan)\s+(one|two|three|four|five|[1-5])\s+(?:[a-z]+\s+){0,3}videos?\b',
+      caseSensitive: false,
+    ).firstMatch(text);
+    final multiVideoEditMatch = lower.contains('videos') &&
+        (lower.contains('capcut') || lower.contains('caption') || lower.contains('publish') || lower.contains('edit them'));
+    if (batchVideoMatch != null || multiVideoEditMatch) {
+      final count = _parseVideoCount(batchVideoMatch?.group(1) ?? lower);
+      final platform = _detectSocialPlatform(lower);
+      final res = await tools.dispatch('plan_batch_video_campaign', {
+        'objective': text,
+        'video_count': count,
+        'platform': platform,
+      });
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Planned $count-video campaign for $platform.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    final socialPostMatch = RegExp(
+      r'^(?:post|publish|share)\s+(?:to|on)\s+(instagram|youtube|facebook|tiktok|pinterest|x|twitter|linkedin)(?:\s+(.+))?$',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (socialPostMatch != null) {
+      final rawPlat = socialPostMatch.group(1)!.toLowerCase();
+      final platform = rawPlat == 'twitter' ? 'x' : rawPlat;
+      final extraCaption = (socialPostMatch.group(2) ?? '').trim();
+      final caption = extraCaption.isNotEmpty
+          ? extraCaption
+          : (delegation.workflows.firstOrNull?.contentPack.isNotEmpty == true
+              ? delegation.workflows.first.contentPack
+              : 'GRACE OF LORD — premium Christian streetwear. ${business.storefrontUrl}');
+      final latestAsset = _mediaAssets.isNotEmpty ? _mediaAssets.first['name']?.toString() : null;
+      final res = await tools.dispatch('open_social_post_workflow', {
+        'platform': platform,
+        'caption': caption,
+        if (latestAsset != null && latestAsset.isNotEmpty) 'media_filename': latestAsset,
+      });
+      await _appendPersistedAssistant(
+        '${res.payload['reason'] ?? 'Prepared social post draft.'} (Not marked published until you confirm in $platform.)',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
+    if (lower == 'my media' || lower == 'media library' || lower == 'list media') {
+      final res = await tools.dispatch('list_media_assets', {});
+      _mediaAssets = await bridge.listWorkspaceAssets();
+      _safeNotify();
+      await _appendPersistedAssistant(
+        res.payload['reason']?.toString() ?? 'Checked media library.',
+        badge: res.statusBadge,
+        speak: shouldSpeak,
+      );
+      return;
+    }
+
     if (lower == 'fix everything' || lower.startsWith('fix all')) {
       final diag = await tools.dispatch('run_self_diagnosis', {});
       final retried = <String>[];
@@ -1432,6 +1602,61 @@ class AssistantOrchestrator extends ChangeNotifier {
         'Screen Vision: ${_vision.active ? 'Active' : 'Off'}. '
         'Active tasks: ${scheduler.activeTasks.length}. Reminders pending: ${reminders.pendingItems.length}. '
         '$wfLine $alertLine';
+  }
+
+  Future<({String packet, String errorsSummary, bool pcOnline})> _buildJarvisDevDiagnosticPacket() async {
+    final briefing = await _buildLiveBriefing();
+    final diag = await tools.dispatch('run_self_diagnosis', {});
+    final proposals = (diag.payload['proposals'] as List?)?.whereType<Map>().toList() ?? [];
+    final failedTasks = scheduler.tasks.where((t) => t.status == TaskStatus.failed).toList();
+    final installedAi = _aiApps
+        .where((a) => a['installed'] == true)
+        .map((a) => a['display_name']?.toString() ?? a['key']?.toString() ?? '?')
+        .toList();
+    final pcCfg = await bridge.getPcConfig();
+    final pcUrl = pcCfg['url']?.toString().trim() ?? '';
+    bool pcOnline = false;
+    String pcLine = 'unconfigured';
+    if (pcUrl.isNotEmpty) {
+      final pcRes = await bridge.pcCommand(action: 'system_status');
+      pcOnline = pcRes['ok'] == true;
+      pcLine = pcOnline ? 'online (${pcRes['os'] ?? 'Windows'})' : 'unreachable (${pcRes['reason'] ?? 'offline'})';
+    }
+    final errorsSummary = failedTasks.isEmpty
+        ? (proposals.isEmpty ? 'No failed tasks recorded.' : proposals.take(3).map((p) => p['title']?.toString() ?? '').join('; '))
+        : failedTasks.take(5).map((t) => '${t.title}: ${t.errorMessage}').join('; ');
+    final packet = [
+      'JARVIS X Live Diagnostics (factual snapshot — no fabricated Antigravity chat):',
+      '- $briefing',
+      '- Permissions: $grantedPermissionCount granted, $missingPermissionCount missing, $restrictedPermissionCount restricted.',
+      '- Voice: recognizerAvailable=${_voice.recognizerAvailable}, package=${_voice.recognizerPackage.isEmpty ? 'default' : _voice.recognizerPackage}, locale=${_voice.locale}, ttsTelugu=${_voice.ttsTeluguStatus}.',
+      '- Installed AI/creative apps: ${installedAi.isEmpty ? 'none detected' : installedAi.join(', ')}.',
+      '- Media workspace assets: ${_mediaAssets.length}.',
+      '- Windows PC Companion: $pcLine. (Antigravity IDE conversation history is only readable when staged via the paired PC Companion.)',
+      '- Self-diagnosis proposals: ${proposals.length}.',
+      '- Failed tasks: ${failedTasks.length} ($errorsSummary).',
+    ].join('\n');
+    return (packet: packet, errorsSummary: errorsSummary, pcOnline: pcOnline);
+  }
+
+  static int _parseVideoCount(String text) {
+    final lower = text.toLowerCase();
+    if (lower.contains('five') || RegExp(r'\b5\b').hasMatch(lower)) return 5;
+    if (lower.contains('four') || RegExp(r'\b4\b').hasMatch(lower)) return 4;
+    if (lower.contains('three') || RegExp(r'\b3\b').hasMatch(lower)) return 3;
+    if (lower.contains('two') || RegExp(r'\b2\b').hasMatch(lower)) return 2;
+    if (lower.contains('one') || RegExp(r'\b1\b').hasMatch(lower)) return 1;
+    return 3;
+  }
+
+  static String _detectSocialPlatform(String lower) {
+    if (lower.contains('youtube') || lower.contains('shorts')) return 'youtube';
+    if (lower.contains('tiktok')) return 'tiktok';
+    if (lower.contains('facebook')) return 'facebook';
+    if (lower.contains('pinterest')) return 'pinterest';
+    if (lower.contains('linkedin')) return 'linkedin';
+    if (lower.contains('twitter') || RegExp(r'\bx\b').hasMatch(lower)) return 'x';
+    return 'instagram';
   }
 
   Future<void> checkOrdersNow() => submitUserMessage('Check orders');

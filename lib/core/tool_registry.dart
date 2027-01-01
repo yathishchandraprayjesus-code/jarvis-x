@@ -321,6 +321,10 @@ class JarvisToolRegistry {
         'properties': {
           'brief': {'type': 'STRING'},
           'video_filename': {'type': 'STRING'},
+          'extra_media_filenames': {
+            'type': 'ARRAY',
+            'items': {'type': 'STRING'},
+          },
         },
         'required': ['brief'],
       },
@@ -640,6 +644,37 @@ class JarvisToolRegistry {
           'dialog_text': {'type': 'STRING'},
         },
         'required': ['dialog_text'],
+      },
+    },
+    {
+      'name': 'open_social_post_workflow',
+      'description': 'Prepare caption/hashtags and real product/user media and open the exact requested social platform (Instagram, YouTube, Facebook, TikTok, Pinterest, X, LinkedIn). Never substitutes Samsung Messages and never fabricates published status.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'platform': {'type': 'STRING'},
+          'caption': {'type': 'STRING'},
+          'media_filename': {'type': 'STRING'},
+        },
+        'required': ['platform', 'caption'],
+      },
+    },
+    {
+      'name': 'list_media_assets',
+      'description': 'List user-uploaded photos/videos and cached real storefront images available in jarvis_workspace.',
+      'parameters': {'type': 'OBJECT', 'properties': {}},
+    },
+    {
+      'name': 'plan_batch_video_campaign',
+      'description': 'Decompose a multi-video request (e.g. create three product videos, edit in CapCut, prepare captions, publish) into tracked dependent tasks without restarting completed steps.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'objective': {'type': 'STRING'},
+          'video_count': {'type': 'INTEGER'},
+          'platform': {'type': 'STRING'},
+        },
+        'required': ['objective'],
       },
     },
   ];
@@ -983,9 +1018,15 @@ class JarvisToolRegistry {
         );
 
       case 'open_capcut_workflow':
+        final extraMedia = (args['extra_media_filenames'] as List?)
+                ?.map((e) => e.toString())
+                .where((e) => e.trim().isNotEmpty)
+                .toList() ??
+            const <String>[];
         final res = await bridge.launchCapCutWorkflow(
           brief: args['brief']?.toString() ?? '',
           videoFilename: args['video_filename']?.toString(),
+          extraMediaFilenames: extraMedia,
         );
         final started = (res['started_at_ms'] as num?)?.toInt();
         if (res['ok'] == true && started != null) {
@@ -1592,9 +1633,71 @@ class JarvisToolRegistry {
               : 'User approval',
         );
 
+      case 'open_social_post_workflow':
+        final platform = args['platform']?.toString() ?? '';
+        final caption = args['caption']?.toString() ?? '';
+        final mediaName = args['media_filename']?.toString();
+        final res = await bridge.launchSocialPostWorkflow(
+          platform: platform,
+          caption: caption,
+          mediaFilename: mediaName,
+        );
+        await bridge.insertAuditLog('social.$platform', 'tool_registry', res['status']?.toString() ?? '');
+        return ToolDispatchResult(
+          payload: res,
+          statusBadge: res['ok'] == true ? 'Ready to post' : 'Platform missing',
+        );
+
+      case 'list_media_assets':
+        final assets = await bridge.listWorkspaceAssets();
+        return ToolDispatchResult(
+          payload: {
+            'ok': true,
+            'count': assets.length,
+            'assets': assets,
+            'reason': assets.isEmpty
+                ? 'No user uploads or cached product images yet. Add photos/videos in Settings -> Media Library.'
+                : '${assets.length} media asset(s) ready in workspace.',
+          },
+          statusBadge: 'Media library',
+        );
+
+      case 'plan_batch_video_campaign':
+        final obj = args['objective']?.toString() ?? 'Create three GRACE OF LORD product videos';
+        final count = ((args['video_count'] as num?)?.toInt() ?? 3).clamp(1, 5);
+        final platform = args['platform']?.toString() ?? 'instagram';
+        final wf = await delegation.runBatchVideoCampaign(
+          objective: obj,
+          videoCount: count,
+          platform: platform,
+          storefrontUrl: business.storefrontUrl,
+          promptEngine: promptEngine,
+        );
+        return ToolDispatchResult(
+          payload: {
+            'ok': wf.stage != DelegationStage.failed,
+            'workflow_id': wf.id,
+            'stage': wf.stage.name,
+            'step_count': wf.steps.length,
+            'reason': '${wf.title}: ${wf.reviewSummary}',
+          },
+          statusBadge: wf.stage.label,
+        );
+
       default:
         return ToolDispatchResult(payload: {'ok': false, 'reason': 'Unknown tool: $name'});
     }
+  }
+
+  String _formatCandidateList(List<Map> matches) {
+    return matches.take(5).map((m) {
+      final n = m['name']?.toString() ?? '?';
+      final p = m['phone']?.toString() ?? '';
+      final r = m['match_reason']?.toString() ?? '';
+      final sc = m['score'];
+      final tag = [if (r.isNotEmpty) r, if (sc != null) '$sc%'].join(' ');
+      return '$n ($p)${tag.isNotEmpty ? ' [$tag]' : ''}';
+    }).join(', ');
   }
 
   Future<ToolDispatchResult> _handleDial(Map<String, dynamic> args) async {
@@ -1607,15 +1710,19 @@ class JarvisToolRegistry {
       }
       final matches = (lookup['matches'] as List?)?.whereType<Map>().toList() ?? [];
       if (matches.isEmpty) {
-        return ToolDispatchResult(payload: {'ok': false, 'reason': 'No contact matched "$name".'});
+        return ToolDispatchResult(payload: {'ok': false, 'reason': 'No contact matched "$name" (including partial, alias, nickname, and phonetic search).'});
       }
-      if (matches.length > 1) {
+      final ambiguous = lookup['ambiguous'] == true || matches.length > 1;
+      final topScore = (matches.first['score'] as num?)?.toInt() ?? 100;
+      if (ambiguous || topScore < 75) {
         return ToolDispatchResult(
           payload: {
             'ok': false,
-            'reason': 'Multiple contacts matched "$name". Ask which one to call.',
+            'status': 'AMBIGUOUS_CONTACT',
+            'reason': 'Closest matches for "$name": ${_formatCandidateList(matches)}. Say the exact name to call.',
             'matches': matches,
           },
+          statusBadge: 'Pick contact',
         );
       }
       name = matches.first['name']?.toString() ?? name;
@@ -1645,16 +1752,20 @@ class JarvisToolRegistry {
       final matches = (lookup['matches'] as List?)?.whereType<Map>().toList() ?? [];
       if (matches.isEmpty) {
         return ToolDispatchResult(
-          payload: {'ok': false, 'reason': 'No contact matched "$name".'},
+          payload: {'ok': false, 'reason': 'No contact matched "$name" (including partial, alias, nickname, and phonetic search).'},
         );
       }
-      if (matches.length > 1) {
+      final ambiguous = lookup['ambiguous'] == true || matches.length > 1;
+      final topScore = (matches.first['score'] as num?)?.toInt() ?? 100;
+      if (ambiguous || topScore < 75) {
         return ToolDispatchResult(
           payload: {
             'ok': false,
-            'reason': 'Multiple contacts matched "$name". Ask the user which one to message.',
+            'status': 'AMBIGUOUS_CONTACT',
+            'reason': 'Closest matches for "$name": ${_formatCandidateList(matches)}. Specify which person to message.',
             'matches': matches,
           },
+          statusBadge: 'Pick contact',
         );
       }
       name = matches.first['name']?.toString().trim() ?? name;

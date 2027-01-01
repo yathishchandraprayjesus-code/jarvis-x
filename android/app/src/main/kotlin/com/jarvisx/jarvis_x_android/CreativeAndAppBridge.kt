@@ -75,6 +75,14 @@ class CreativeAndAppBridge(private val context: Context) {
             "youtube_music" to isPackageInstalled("com.google.android.apps.youtube.music"),
             "spotify" to isPackageInstalled("com.spotify.music"),
             "instagram" to isPackageInstalled("com.instagram.android"),
+            "facebook" to isPackageInstalled("com.facebook.katana"),
+            "messenger" to isPackageInstalled("com.facebook.orca"),
+            "tiktok" to isPackageInstalled("com.zhiliaoapp.musically"),
+            "pinterest" to isPackageInstalled("com.pinterest"),
+            "twitter" to isPackageInstalled("com.twitter.android"),
+            "telegram" to isPackageInstalled("org.telegram.messenger"),
+            "linkedin" to isPackageInstalled("com.linkedin.android"),
+            "maps" to isPackageInstalled("com.google.android.apps.maps"),
             "gmail" to isPackageInstalled("com.google.android.gm"),
             "muse_app" to (findMuseApp() != null),
             "google_tts" to isPackageInstalled("com.google.android.tts"),
@@ -149,15 +157,93 @@ class CreativeAndAppBridge(private val context: Context) {
         }
     }
 
+    private fun normalizeAppQuery(raw: String): String {
+        return raw.trim()
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[.,!?\"'`]+"), " ")
+            .replace(Regex("\\b(open|launch|start|please|the|app|application)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun isGenericSmsQuery(key: String): Boolean {
+        val exactSms = setOf(
+            "message", "messages", "sms", "text messages", "samsung messages",
+            "google messages", "android messages", "మెసేజ్", "మెసేజెస్",
+        )
+        if (key in exactSms) return true
+        // Never treat another app's messages ("instagram messages", "whatsapp message",
+        // "facebook messenger", etc.) as Samsung Messages!
+        val specificBrands = listOf(
+            "whatsapp", "instagram", "insta", "facebook", "messenger", "telegram",
+            "tiktok", "pinterest", "twitter", "linkedin", "gmail", "mail", "canva",
+            "capcut", "adobe", "flow", "muse", "chatgpt", "claude", "gemini", "discord", "slack",
+        )
+        if (specificBrands.any { key.contains(it) }) return false
+        return key.contains("sms") || key.contains("మెసేజ్") || Regex("\\bmessages?\\b").containsMatchIn(key)
+    }
+
     private fun findInstalledPackage(query: String): String? {
-        val key = query.trim().lowercase(Locale.ROOT)
+        val key = normalizeAppQuery(query)
+        if (key.isEmpty()) return null
+
+        // Explicit brand & product precedence BEFORE generic SMS/phone/browser fallbacks!
         val known = when {
+            key.contains("whatsapp business") || key == "wa business" -> listOf("com.whatsapp.w4b")
+            key.contains("whatsapp") || key == "wa" || key.contains("వాట్సాప్") ->
+                listOf("com.whatsapp", "com.whatsapp.w4b")
+            key.contains("instagram") || key == "insta" || key == "ig" || key.contains("ఇన్‌స్టా") ->
+                listOf("com.instagram.android")
+            key.contains("messenger") || key.contains("fb messenger") ->
+                listOf("com.facebook.orca")
+            key.contains("facebook") || key == "fb" ->
+                listOf("com.facebook.katana")
+            key.contains("telegram") || key == "tg" ->
+                listOf("org.telegram.messenger")
+            key.contains("tiktok") || key == "tik tok" ->
+                listOf("com.zhiliaoapp.musically")
+            key.contains("pinterest") ->
+                listOf("com.pinterest")
+            key == "x" || key.contains("twitter") ->
+                listOf("com.twitter.android")
+            key.contains("linkedin") ->
+                listOf("com.linkedin.android")
+            key.contains("canva") || key.contains("కాన్వా") ->
+                listOf("com.canva.editor")
+            key.contains("capcut") || key.contains("cap cut") || key.contains("క్యాప్") ->
+                listOf("com.lemon.lvoverseas")
+            key.contains("adobe express") || key.contains("adobe") ->
+                listOf("com.adobe.spark.post")
+            key.contains("chatgpt") || key.contains("chat gpt") ->
+                listOf("com.openai.chatgpt")
+            key.contains("claude") ->
+                listOf("com.anthropic.claude")
+            key.contains("perplexity") ->
+                listOf("ai.perplexity.app.android")
+            key.contains("copilot") ->
+                listOf("com.microsoft.copilot")
+            key.contains("gemini") ->
+                listOf("com.google.android.apps.bard")
+            key.contains("youtube music") || key.contains("yt music") ->
+                listOf("com.google.android.apps.youtube.music")
+            key.contains("youtube") || key == "yt" || key.contains("యూట్యూబ్") ->
+                listOf("com.google.android.youtube")
+            key.contains("spotify") ->
+                listOf("com.spotify.music")
+            key.contains("gmail") || key == "email" || key == "mail" ->
+                listOf("com.google.android.gm")
+            key.contains("maps") || key.contains("google maps") ->
+                listOf("com.google.android.apps.maps")
+            key.contains("chrome") || key.contains("browser") || key.contains("క్రోమ్") ->
+                listOf("com.android.chrome")
+            key.contains("google messages") ->
+                listOf("com.google.android.apps.messaging", "com.samsung.android.messaging")
+            isGenericSmsQuery(key) ->
+                listOf("com.samsung.android.messaging", "com.google.android.apps.messaging")
             key == "dialer" || key == "phone" || key == "call" || key.contains("dialer") || key.contains("డయలర్") || key.contains("ఫోన్") ->
                 listOf("com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer")
             key.contains("contact") || key.contains("కాంటాక్ట్") ->
                 listOf("com.samsung.android.app.contacts", "com.google.android.contacts", "com.android.contacts")
-            key.contains("message") || key == "sms" || key.contains("మెసేజ్") ->
-                listOf("com.samsung.android.messaging", "com.google.android.apps.messaging")
             key.contains("camera") || key.contains("కెమెరా") ->
                 listOf("com.sec.android.app.camera", "com.android.camera2", "com.google.android.GoogleCamera")
             key.contains("gallery") || key.contains("photo") || key.contains("గ్యాలరీ") ->
@@ -168,42 +254,41 @@ class CreativeAndAppBridge(private val context: Context) {
                 listOf("com.sec.android.app.clockpackage", "com.google.android.deskclock")
             key.contains("my files") || key == "files" || key.contains("file manager") ->
                 listOf("com.sec.android.app.myfiles", "com.google.android.apps.nbu.files")
-            key.contains("whatsapp business") -> listOf("com.whatsapp.w4b")
-            key.contains("whatsapp") || key.contains("వాట్సాప్") -> listOf("com.whatsapp", "com.whatsapp.w4b")
-            key.contains("canva") || key.contains("కాన్వా") -> listOf("com.canva.editor")
-            key.contains("capcut") || key.contains("క్యాప్") -> listOf("com.lemon.lvoverseas")
-            key.contains("adobe express") || key.contains("adobe") -> listOf("com.adobe.spark.post")
-            key.contains("chatgpt") -> listOf("com.openai.chatgpt")
-            key.contains("claude") -> listOf("com.anthropic.claude")
-            key.contains("perplexity") -> listOf("ai.perplexity.app.android")
-            key.contains("copilot") -> listOf("com.microsoft.copilot")
-            key.contains("gemini") -> listOf("com.google.android.apps.bard")
-            key.contains("youtube music") || key.contains("yt music") -> listOf("com.google.android.apps.youtube.music")
-            key.contains("spotify") -> listOf("com.spotify.music")
-            key.contains("chrome") || key.contains("browser") || key.contains("క్రోమ్") -> listOf("com.android.chrome")
-            key.contains("youtube") || key.contains("యూట్యూబ్") -> listOf("com.google.android.youtube")
-            key.contains("instagram") || key.contains("ఇన్‌స్టా") -> listOf("com.instagram.android")
-            key.contains("gmail") || key.contains("mail") -> listOf("com.google.android.gm")
-            key.contains("settings") || key.contains("సెట్టింగ్") -> listOf("com.android.settings")
+            key.contains("settings") || key.contains("సెట్టింగ్") ->
+                listOf("com.android.settings")
             else -> emptyList()
         }
-        for (pkg in known) {
-            if (isPackageInstalled(pkg)) return pkg
+        if (known.isNotEmpty()) {
+            // Never silently substitute an unrelated app when an explicit brand registry entry is missing!
+            return known.firstOrNull { isPackageInstalled(it) }
         }
         if (key.contains("muse") || key.contains("మ్యూజ్")) {
             return findMuseApp()?.second
         }
         if (key.contains('.') && isPackageInstalled(key)) return key
-        // Dynamic lookup across all installed launcher apps (works for Spotify, Maps, Gallery, etc.).
+
+        // Guard against short generic queries accidentally matching system packages like Samsung Messages.
+        if (key.length < 3) return null
         val launcherApps = listLauncherApps()
+            .filter { it.second != appContext.packageName }
         val exact = launcherApps.firstOrNull { (label, pkg, _) ->
-            label.equals(query.trim(), ignoreCase = true) || pkg.equals(key, ignoreCase = true)
+            label.equals(key, ignoreCase = true) || pkg.equals(key, ignoreCase = true)
         }
         if (exact != null) return exact.second
-        val partial = launcherApps.firstOrNull { (label, pkg, _) ->
-            label.lowercase(Locale.ROOT).contains(key) || pkg.lowercase(Locale.ROOT).contains(key)
+
+        val wordRegex = Regex("\\b${Regex.escape(key)}\\b", RegexOption.IGNORE_CASE)
+        val wordHit = launcherApps.firstOrNull { (label, _, _) ->
+            wordRegex.containsMatchIn(label)
         }
-        return partial?.second
+        if (wordHit != null) return wordHit.second
+
+        return if (key.length >= 4) {
+            launcherApps.firstOrNull { (label, _, _) ->
+                label.lowercase(Locale.ROOT).startsWith(key)
+            }?.second
+        } else {
+            null
+        }
     }
 
     fun isPackageInstalled(pkg: String): Boolean = runCatching {
@@ -216,51 +301,79 @@ class CreativeAndAppBridge(private val context: Context) {
         true
     }.getOrDefault(false)
 
-    private fun systemFallbackIntent(rawLower: String): Intent? = when {
-        rawLower == "dialer" || rawLower == "phone" || rawLower == "call" ||
-            rawLower.contains("dialer") || rawLower.contains("డయలర్") || rawLower.contains("ఫోన్") ->
+    private fun systemFallbackIntent(normalizedKey: String): Intent? = when {
+        normalizedKey == "dialer" || normalizedKey == "phone" || normalizedKey == "call" ||
+            normalizedKey.contains("dialer") || normalizedKey.contains("డయలర్") || normalizedKey.contains("ఫోన్") ->
             Intent(Intent.ACTION_DIAL)
-        rawLower.contains("contact") || rawLower.contains("కాంటాక్ట్") ->
+        normalizedKey.contains("contact") || normalizedKey.contains("కాంటాక్ట్") ->
             Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
-        rawLower.contains("camera") || rawLower.contains("కెమెరా") ->
+        normalizedKey.contains("camera") || normalizedKey.contains("కెమెరా") ->
             Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-        rawLower.contains("message") || rawLower == "sms" || rawLower.contains("మెసేజ్") ->
+        isGenericSmsQuery(normalizedKey) ->
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
-        rawLower.contains("gallery") || rawLower.contains("photo") || rawLower.contains("గ్యాలరీ") ->
+        normalizedKey.contains("gallery") || normalizedKey.contains("photo") || normalizedKey.contains("గ్యాలరీ") ->
             Intent(Intent.ACTION_VIEW).setType("image/*")
-        rawLower.contains("calculator") || rawLower == "calc" ->
+        normalizedKey.contains("calculator") || normalizedKey == "calc" ->
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALCULATOR)
-        rawLower.contains("browser") || rawLower.contains("chrome") ->
+        normalizedKey == "browser" || normalizedKey == "chrome" ->
             Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
-        rawLower.contains("settings") || rawLower.contains("సెట్టింగ్") ->
+        normalizedKey == "settings" || normalizedKey.contains("సెట్టింగ్") ->
             Intent(android.provider.Settings.ACTION_SETTINGS)
         else -> null
     }
 
     fun openApp(appNameOrPackage: String): Map<String, Any?> {
         val raw = appNameOrPackage.trim()
-        val low = raw.lowercase(Locale.ROOT)
-        if (low.contains("muse") || raw.contains("మ్యూజ్")) {
+        val key = normalizeAppQuery(raw)
+        if (key.isEmpty()) {
+            return mapOf("ok" to false, "status" to "EMPTY_APP_NAME", "reason" to "Please specify which app to open.")
+        }
+        if (key.contains("google flow") || key == "flow" || key.contains("labs.google") || raw.contains("గూగుల్ ఫ్లో")) {
+            return launchGoogleFlowWorkflow("", null)
+        }
+        if (key.contains("muse") || raw.contains("మ్యూజ్")) {
             return launchMuseWorkflow(null)
         }
         val pkg = findInstalledPackage(raw)
         if (!pkg.isNullOrEmpty()) {
             val launch = appContext.packageManager.getLaunchIntentForPackage(pkg)
             if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
                 val opened = runCatching { appContext.startActivity(launch); true }.getOrDefault(false)
                 if (opened) {
+                    var verifiedForeground = false
+                    var observedPkg = ""
+                    if (JarvisAccessibilityService.isBound()) {
+                        var waited = 0
+                        while (waited < 900) {
+                            Thread.sleep(150)
+                            waited += 150
+                            observedPkg = JarvisAccessibilityService.activePackage
+                            if (observedPkg == pkg) {
+                                verifiedForeground = true
+                                break
+                            }
+                        }
+                    }
                     return mapOf(
                         "ok" to true,
-                        "status" to "LAUNCHED_AWAITING_ACTION",
+                        "status" to if (verifiedForeground) "VERIFIED_FOREGROUND" else "LAUNCHED_AWAITING_ACTION",
                         "package" to pkg,
-                        "reason" to "Opened $appNameOrPackage ($pkg).",
+                        "observed_package" to observedPkg.ifBlank { null },
+                        "verified_foreground" to verifiedForeground,
+                        "reason" to if (verifiedForeground) {
+                            "Opened and verified $appNameOrPackage ($pkg) in foreground."
+                        } else if (JarvisAccessibilityService.isBound() && observedPkg.isNotEmpty() && observedPkg != pkg) {
+                            "Requested $appNameOrPackage ($pkg), but Android reported $observedPkg in foreground."
+                        } else {
+                            "Opened $appNameOrPackage ($pkg)."
+                        },
                     )
                 }
             }
         }
-        // Fallback to standard Android system intents (prevents false "App missing" for Phone/Dialer/Camera/etc.).
-        val fallback = systemFallbackIntent(low)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Only fall back to exact matching standard Android system intents (never substitute Samsung Messages!).
+        val fallback = systemFallbackIntent(key)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (fallback != null && canResolveIntent(fallback)) {
             val opened = runCatching { appContext.startActivity(fallback); true }.getOrDefault(false)
             if (opened) {
@@ -274,7 +387,7 @@ class CreativeAndAppBridge(private val context: Context) {
         return mapOf(
             "ok" to false,
             "status" to "APP_NOT_INSTALLED",
-            "reason" to "App '$appNameOrPackage' is not installed on this device.",
+            "reason" to "App '$appNameOrPackage' is not installed on this device (refused to substitute another app).",
         )
     }
 
@@ -333,9 +446,10 @@ class CreativeAndAppBridge(private val context: Context) {
     }
 
     /**
-     * Unicode-aware contact search supporting English, Telugu, and family
-     * relationship aliases (Mom/Mother/Amma/అమ్మ, Dad/Father/Nanna/నాన్న, etc.)
-     * strictly against the real Android contacts database.
+     * Intelligent Unicode-aware contact search supporting English, Telugu,
+     * family relationship aliases (Mom/Mother/Amma/అమ్మ, Dad/Father/Nanna/నాన్న),
+     * nicknames, partial names, token reordering, phonetic similarity, and
+     * Levenshtein spelling tolerance strictly against real Android contacts.
      */
     fun resolveContacts(query: String): Map<String, Any?> {
         val cleaned = query.trim()
@@ -354,58 +468,197 @@ class CreativeAndAppBridge(private val context: Context) {
             )
         }
         val searchTerms = expandFamilyAliases(cleaned)
-        val exactCandidates = mutableListOf<Map<String, String>>()
-        val partialCandidates = mutableListOf<Map<String, String>>()
+        val lowerTerms = searchTerms.map { it.lowercase(Locale.ROOT) }
+        val queryLow = cleaned.lowercase(Locale.ROOT)
+        val queryTokens = queryLow.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val queryPhonetics = lowerTerms.map { phoneticKey(it) }.filter { it.isNotEmpty() }.toSet()
+
+        // Load real contact nicknames (contactId -> list of lowercase nicknames).
+        val nicknamesByContact = mutableMapOf<String, MutableList<String>>()
+        runCatching {
+            val nickUri = ContactsContract.Data.CONTENT_URI
+            val nickProj = arrayOf(
+                ContactsContract.Data.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Nickname.NAME,
+            )
+            val nickSel = "${ContactsContract.Data.MIMETYPE} = ?"
+            val nickArgs = arrayOf(ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE)
+            appContext.contentResolver.query(nickUri, nickProj, nickSel, nickArgs, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val cid = c.getString(0).orEmpty()
+                    val nick = c.getString(1)?.trim().orEmpty()
+                    if (cid.isNotEmpty() && nick.isNotEmpty()) {
+                        nicknamesByContact.getOrPut(cid) { mutableListOf() }.add(nick)
+                    }
+                }
+            }
+        }
+
+        data class RankedContact(
+            val name: String,
+            val phone: String,
+            val score: Int,
+            val reason: String,
+        )
+
+        val rankedByPhone = mutableMapOf<String, RankedContact>()
         val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
         val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
         )
-        val seenPhones = mutableSetOf<String>()
-        val lowerTerms = searchTerms.map { it.lowercase(Locale.ROOT) }.toSet()
         runCatching {
-            val placeholders = searchTerms.joinToString(" OR ") {
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-            }
-            val selectionArgs = searchTerms.map { "%$it%" }.toTypedArray()
-            appContext.contentResolver.query(uri, projection, placeholders, selectionArgs, null)?.use { c ->
-                while (c.moveToNext() && (exactCandidates.size + partialCandidates.size) < 16) {
-                    val name = c.getString(0)?.trim().orEmpty()
-                    val num = c.getString(1)?.replace(Regex("[^0-9+]"), "").orEmpty()
+            var scanned = 0
+            appContext.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                while (c.moveToNext() && scanned < 2500) {
+                    scanned++
+                    val contactId = c.getString(0).orEmpty()
+                    val name = c.getString(1)?.trim().orEmpty()
+                    val num = c.getString(2)?.replace(Regex("[^0-9+]"), "").orEmpty()
                     val digitsOnly = num.filter { it.isDigit() }
-                    if (digitsOnly.length < 7) continue
-                    val normKey = if (digitsOnly.length >= 10) digitsOnly.takeLast(10) else digitsOnly
-                    if (!seenPhones.add(normKey)) continue
-                    val item = mapOf("name" to name, "phone" to num)
-                    val lowerName = name.lowercase(Locale.ROOT)
-                    if (lowerName in lowerTerms || lowerName == cleaned.lowercase(Locale.ROOT)) {
-                        exactCandidates.add(item)
-                    } else {
-                        partialCandidates.add(item)
+                    if (name.isEmpty() || digitsOnly.length < 7) continue
+
+                    val nicknames = nicknamesByContact[contactId].orEmpty()
+                    val candidateNames = (listOf(name) + nicknames).map { it.lowercase(Locale.ROOT) }
+                    var bestScore = 0
+                    var bestReason = ""
+
+                    for (cand in candidateNames) {
+                        val candTokens = cand.split(Regex("[\\s._-]+")).filter { it.isNotEmpty() }
+                        val candPhonetic = phoneticKey(cand)
+
+                        val (sc, rsn) = when {
+                            cand == queryLow -> 100 to "exact"
+                            cand in lowerTerms -> 97 to "family_alias"
+                            lowerTerms.any { cand.startsWith("$it ") || cand.startsWith(it) } -> 88 to "prefix"
+                            candTokens.any { it in lowerTerms } -> 85 to "token"
+                            lowerTerms.any { it.length >= 3 && cand.contains(it) } -> 78 to "partial"
+                            queryTokens.size > 1 && queryTokens.all { qt -> candTokens.any { ct -> ct.contains(qt) } } ->
+                                82 to "all_tokens"
+                            candPhonetic.isNotEmpty() && candPhonetic in queryPhonetics -> 76 to "phonetic"
+                            candTokens.any { ct -> phoneticKey(ct) in queryPhonetics } -> 72 to "token_phonetic"
+                            else -> {
+                                var fuzzyBest = 0.0
+                                for (t in lowerTerms) {
+                                    if (t.length < 3) continue
+                                    fuzzyBest = maxOf(fuzzyBest, stringSimilarity(t, cand))
+                                    for (ct in candTokens) {
+                                        if (ct.length >= 3) {
+                                            fuzzyBest = maxOf(fuzzyBest, stringSimilarity(t, ct))
+                                        }
+                                    }
+                                }
+                                if (fuzzyBest >= 0.56) {
+                                    (fuzzyBest * 75).toInt().coerceIn(45, 71) to "similar"
+                                } else {
+                                    0 to ""
+                                }
+                            }
+                        }
+                        if (sc > bestScore) {
+                            bestScore = sc
+                            bestReason = rsn
+                        }
+                    }
+
+                    if (bestScore >= 45) {
+                        val normKey = if (digitsOnly.length >= 10) digitsOnly.takeLast(10) else digitsOnly
+                        val prev = rankedByPhone[normKey]
+                        if (prev == null || bestScore > prev.score) {
+                            rankedByPhone[normKey] = RankedContact(name, num, bestScore, bestReason)
+                        }
                     }
                 }
             }
         }.onFailure {
             return mapOf("ok" to false, "reason" to "Failed to query contacts: ${it.message}")
         }
-        val matches = if (exactCandidates.isNotEmpty()) {
-            exactCandidates.take(8)
+
+        val sorted = rankedByPhone.values.sortedWith(
+            compareByDescending<RankedContact> { it.score }.thenBy { it.name.lowercase(Locale.ROOT) },
+        )
+        val topScore = sorted.firstOrNull()?.score ?: 0
+        // If strong exact/alias matches exist, hide noisy weak tail matches.
+        val filtered = if (topScore >= 90) {
+            sorted.filter { it.score >= 82 }
         } else {
-            partialCandidates.take(8)
+            sorted
+        }.take(8)
+
+        val ambiguous = filtered.size > 1 && (
+            filtered[0].score < 90 || (filtered[0].score - filtered[1].score) <= 10
+        )
+        val matches = filtered.map {
+            mapOf(
+                "name" to it.name,
+                "phone" to it.phone,
+                "score" to it.score,
+                "match_reason" to it.reason,
+            )
         }
         return mapOf(
             "ok" to true,
             "matches" to matches,
             "count" to matches.size,
+            "exact_match" to (filtered.isNotEmpty() && filtered.first().score >= 95),
+            "ambiguous" to ambiguous,
             "searched_aliases" to searchTerms,
         )
+    }
+
+    private fun phoneticKey(raw: String): String {
+        val clean = raw.lowercase(Locale.ROOT).replace(Regex("[^a-z]"), "")
+        if (clean.isEmpty()) return raw.lowercase(Locale.ROOT).trim()
+        val mapped = clean
+            .replace("ph", "f")
+            .replace("bh", "b")
+            .replace("dh", "d")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("th", "t")
+            .replace("sh", "s")
+            .replace("ee", "i")
+            .replace("oo", "u")
+            .replace("aa", "a")
+            .replace("ck", "k")
+            .replace("z", "s")
+            .replace("w", "v")
+            .replace("y", "i")
+        val sb = StringBuilder()
+        var prev = '\u0000'
+        for ((idx, ch) in mapped.withIndex()) {
+            if (ch == prev) continue
+            prev = ch
+            if (idx == 0 || ch !in "aeiouh") sb.append(ch)
+        }
+        return sb.toString()
+    }
+
+    private fun stringSimilarity(a: String, b: String): Double {
+        if (a == b) return 1.0
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        val maxLen = maxOf(a.length, b.length)
+        if (kotlin.math.abs(a.length - b.length).toDouble() / maxLen > 0.5) return 0.0
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prevDiag = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prevDiag + cost)
+                prevDiag = temp
+            }
+        }
+        return 1.0 - (dp[b.length].toDouble() / maxLen.toDouble())
     }
 
     private fun expandFamilyAliases(query: String): List<String> {
         val low = query.trim().lowercase(Locale.ROOT)
         val groups = listOf(
-            listOf("mom", "mother", "amma", "mummy", "mum", "అమ్మ"),
-            listOf("dad", "father", "nanna", "appa", "papa", "నాన్న"),
+            listOf("mom", "mother", "amma", "mummy", "mum", "అమ్మ", "ammagaru"),
+            listOf("dad", "father", "nanna", "appa", "papa", "నాన్న", "nannagaru"),
             listOf("bro", "brother", "anna", "thammudu", "అన్న", "తమ్ముడు"),
             listOf("sis", "sister", "akka", "chelli", "అక్క", "చెల్లి"),
         )
@@ -656,8 +909,12 @@ class CreativeAndAppBridge(private val context: Context) {
         )
     }
 
-    /** Opens real CapCut app with optional exported video OR real product image staged. Never substitutes internal renderer. */
-    fun launchCapCutWorkflow(brief: String, videoFilename: String?): Map<String, Any?> {
+    /** Opens real CapCut app with optional exported video(s), user media, OR real product image staged. Never substitutes internal renderer. */
+    fun launchCapCutWorkflow(
+        brief: String,
+        videoFilename: String?,
+        extraMediaFilenames: List<String> = emptyList(),
+    ): Map<String, Any?> {
         val pkg = findInstalledPackage("capcut")
         if (pkg == null) {
             return mapOf(
@@ -667,13 +924,39 @@ class CreativeAndAppBridge(private val context: Context) {
             )
         }
         stageClipboard("JARVIS X CapCut Edit Brief", brief)
-        val explicitVideo = videoFilename?.takeIf { it.isNotBlank() }?.let { File(workspaceDir, File(it).name) }
-        val mediaFile = if (explicitVideo != null && explicitVideo.exists()) {
-            explicitVideo
+        val requestedFiles = (listOfNotNull(videoFilename) + extraMediaFilenames)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { File(workspaceDir, File(it).name) }
+            .filter { it.exists() && it.length() > 100 }
+            .distinctBy { it.name }
+        val mediaFiles = if (requestedFiles.isNotEmpty()) {
+            requestedFiles
         } else {
-            resolveWorkspaceImage(null)
+            listOfNotNull(resolveWorkspaceImage(null))
         }
-        val intent = if (mediaFile != null) {
+        val intent = if (mediaFiles.size > 1) {
+            val uris = ArrayList<Uri>(mediaFiles.map {
+                FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", it)
+            })
+            val allImages = mediaFiles.all {
+                it.extension.lowercase(Locale.ROOT) in listOf("jpg", "jpeg", "png", "webp")
+            }
+            val allVideos = mediaFiles.all {
+                it.extension.lowercase(Locale.ROOT) in listOf("mp4", "mov", "mkv", "webm")
+            }
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = when {
+                    allImages -> "image/*"
+                    allVideos -> "video/*"
+                    else -> "*/*"
+                }
+                setPackage(pkg)
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else if (mediaFiles.size == 1) {
+            val mediaFile = mediaFiles.first()
             val isImage = mediaFile.extension.lowercase(Locale.ROOT) in listOf("jpg", "jpeg", "png", "webp")
             val uri = FileProvider.getUriForFile(
                 appContext,
@@ -697,9 +980,10 @@ class CreativeAndAppBridge(private val context: Context) {
                 "ok" to true,
                 "status" to "OPENED_EXTERNAL_AWAITING_EXPORT",
                 "started_at_ms" to System.currentTimeMillis(),
-                "used_real_product_media" to (mediaFile != null),
-                "media_filename" to mediaFile?.name,
-                "reason" to "Opened CapCut with your editing brief on clipboard${if (mediaFile != null) " and real product media attached (${mediaFile.name})" else ""}. Export your video in CapCut, then tap Verify Export.",
+                "used_real_product_media" to mediaFiles.isNotEmpty(),
+                "media_count" to mediaFiles.size,
+                "media_filename" to mediaFiles.firstOrNull()?.name,
+                "reason" to "Opened CapCut with your editing brief on clipboard${if (mediaFiles.isNotEmpty()) " and ${mediaFiles.size} media file(s) attached (${mediaFiles.joinToString(", ") { it.name }})" else ""}. Export your video in CapCut, then tap Verify Export.",
             )
         } else {
             mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "CapCut could not be opened on this device.")
@@ -1291,6 +1575,177 @@ class CreativeAndAppBridge(private val context: Context) {
         }.getOrElse { err ->
             mapOf("ok" to false, "status" to "PC_UNREACHABLE", "reason" to "Could not reach Windows PC Companion: ${err.message ?: "connection failed"}")
         }
+    }
+
+    /** Lists user-uploaded media and downloaded product assets stored inside files/jarvis_workspace. */
+    fun listWorkspaceAssets(): List<Map<String, Any?>> {
+        val allowedExt = setOf("jpg", "jpeg", "png", "webp", "mp4", "mov", "mkv", "webm")
+        return workspaceDir.listFiles()
+            .orEmpty()
+            .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in allowedExt && it.length() > 0 }
+            .sortedByDescending { it.lastModified() }
+            .take(40)
+            .map { f ->
+                val ext = f.extension.lowercase(Locale.ROOT)
+                mapOf(
+                    "name" to f.name,
+                    "kind" to if (ext in setOf("mp4", "mov", "mkv", "webm")) "video" else "image",
+                    "size_bytes" to f.length(),
+                    "modified_ms" to f.lastModified(),
+                    "source" to if (f.name.startsWith("user_")) "user_upload" else "storefront_cache",
+                )
+            }
+    }
+
+    fun deleteWorkspaceAsset(filename: String): Boolean {
+        val safeName = File(filename).name
+        if (safeName.isBlank() || safeName == "latest_product.json") return false
+        val target = File(workspaceDir, safeName)
+        return target.exists() && target.delete()
+    }
+
+    /** Copies a user-selected document URI from Android's SAF picker safely into jarvis_workspace (zero extra permissions). */
+    fun importDocumentUri(uri: Uri): Map<String, Any?> {
+        return runCatching {
+            val mime = appContext.contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+            val ext = when {
+                mime.contains("png") -> "png"
+                mime.contains("webp") -> "webp"
+                mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+                mime.contains("mp4") -> "mp4"
+                mime.contains("quicktime") || mime.contains("mov") -> "mov"
+                mime.contains("webm") -> "webm"
+                mime.startsWith("video/") -> "mp4"
+                else -> "jpg"
+            }
+            val kind = if (mime.startsWith("video/") || ext in setOf("mp4", "mov", "webm")) "video" else "image"
+            val target = File(workspaceDir, "user_${kind}_${System.currentTimeMillis()}.$ext")
+            val maxBytes = 50L * 1024L * 1024L
+            var total = 0L
+            var overflow = false
+            val stream = appContext.contentResolver.openInputStream(uri)
+                ?: return mapOf("ok" to false, "reason" to "Could not read selected file stream.")
+            stream.use { input ->
+                target.outputStream().use { output ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) {
+                            overflow = true
+                            break
+                        }
+                        output.write(buf, 0, n)
+                    }
+                }
+            }
+            if (overflow || target.length() <= 0) {
+                runCatching { target.delete() }
+                return mapOf("ok" to false, "reason" to if (overflow) "Selected file exceeds 50 MB workspace limit." else "Selected file was empty.")
+            }
+            mapOf(
+                "ok" to true,
+                "name" to target.name,
+                "kind" to kind,
+                "size_bytes" to target.length(),
+                "reason" to "Added ${target.name} (${target.length() / 1024} KB) to your media library.",
+            )
+        }.getOrElse { err ->
+            mapOf("ok" to false, "reason" to "Media import failed: ${err.message ?: "unknown error"}")
+        }
+    }
+
+    /**
+     * Stages real product/user media + caption/hashtags to the EXACT requested
+     * social platform via ACTION_SEND. Never substitutes Samsung Messages and
+     * never claims published (`verified_published` stays false until user confirms).
+     */
+    fun launchSocialPostWorkflow(
+        platform: String,
+        caption: String,
+        mediaFilename: String?,
+    ): Map<String, Any?> {
+        val norm = normalizeAppQuery(platform)
+        val (displayName, pkg) = when {
+            norm.contains("instagram") || norm == "insta" || norm == "ig" ->
+                "Instagram" to "com.instagram.android"
+            norm.contains("youtube") || norm == "yt" ->
+                "YouTube" to "com.google.android.youtube"
+            norm.contains("facebook") || norm == "fb" ->
+                "Facebook" to "com.facebook.katana"
+            norm.contains("tiktok") ->
+                "TikTok" to "com.zhiliaoapp.musically"
+            norm.contains("pinterest") ->
+                "Pinterest" to "com.pinterest"
+            norm == "x" || norm.contains("twitter") ->
+                "X / Twitter" to "com.twitter.android"
+            norm.contains("linkedin") ->
+                "LinkedIn" to "com.linkedin.android"
+            else -> return mapOf(
+                "ok" to false,
+                "status" to "UNSUPPORTED_PLATFORM",
+                "verified_published" to false,
+                "reason" to "Unsupported social platform '$platform'. Supported: Instagram, YouTube, Facebook, TikTok, Pinterest, X, LinkedIn.",
+            )
+        }
+        if (!isPackageInstalled(pkg)) {
+            return mapOf(
+                "ok" to false,
+                "status" to "APP_NOT_INSTALLED",
+                "verified_published" to false,
+                "reason" to "$displayName ($pkg) is not installed on this phone — refused to substitute another app.",
+            )
+        }
+        if (caption.isNotBlank()) {
+            stageClipboard("JARVIS X $displayName Caption", caption.trim())
+        }
+        val chosenFile = if (!mediaFilename.isNullOrBlank()) {
+            File(workspaceDir, File(mediaFilename).name).takeIf { it.exists() && it.length() > 100 }
+        } else {
+            resolveWorkspaceImage(null)
+        }
+        val intent = if (chosenFile != null) {
+            val isVideo = chosenFile.extension.lowercase(Locale.ROOT) in setOf("mp4", "mov", "mkv", "webm")
+            val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", chosenFile)
+            Intent(Intent.ACTION_SEND).apply {
+                type = if (isVideo) "video/*" else "image/*"
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption.trim())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_TEXT, caption.trim())
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        val opened = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        if (!opened) {
+            val fallbackLaunch = appContext.packageManager.getLaunchIntentForPackage(pkg)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val fallbackOk = fallbackLaunch != null && runCatching { appContext.startActivity(fallbackLaunch); true }.getOrDefault(false)
+            if (!fallbackOk) {
+                return mapOf(
+                    "ok" to false,
+                    "status" to "LAUNCH_FAILED",
+                    "verified_published" to false,
+                    "reason" to "Could not open $displayName ($pkg). Caption is copied to clipboard.",
+                )
+            }
+        }
+        return mapOf(
+            "ok" to true,
+            "status" to "OPENED_PLATFORM_AWAITING_PUBLISH",
+            "platform" to displayName,
+            "package" to pkg,
+            "used_media_filename" to chosenFile?.name,
+            "verified_published" to false,
+            "reason" to "Opened $displayName with caption copied to clipboard${if (chosenFile != null) " and media attached (${chosenFile.name})" else ""}. Review and tap Post manually — JARVIS X will not fabricate publication status or metrics.",
+        )
     }
 
     private fun jsonToMap(obj: JSONObject): Map<String, Any?> {

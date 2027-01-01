@@ -24,6 +24,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
   final _pcTokenController = TextEditingController();
   final _reportPhoneController = TextEditingController();
   final _styleController = TextEditingController();
+  final _memKeyController = TextEditingController();
+  final _memValController = TextEditingController();
   bool _hasPcToken = false;
   String? _statusMsg;
 
@@ -54,6 +56,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _pcTokenController.dispose();
     _reportPhoneController.dispose();
     _styleController.dispose();
+    _memKeyController.dispose();
+    _memValController.dispose();
     super.dispose();
   }
 
@@ -642,6 +646,192 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Appearance & Theme'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final preset in JarvisThemePreset.values)
+                          ChoiceChip(
+                            label: Text(preset.label, style: const TextStyle(fontSize: 12)),
+                            selected: o.themePreset == preset,
+                            onSelected: (_) async {
+                              await o.setThemePreset(preset);
+                              if (mounted) {
+                                setState(() => _statusMsg = 'Theme switched to ${preset.label}.');
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Media Library'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${o.mediaAssets.length} asset(s) ready in workspace',
+                                style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary),
+                              ),
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: () async {
+                                final res = await o.pickAndAddMedia();
+                                if (mounted) {
+                                  setState(() => _statusMsg = res['reason']?.toString() ?? 'Updated media library.');
+                                }
+                              },
+                              icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
+                              label: const Text('Add Photo / Video', style: TextStyle(fontSize: 12)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (o.mediaAssets.isEmpty)
+                          const Text(
+                            'Upload real product photos or video clips via Android Storage Access Framework (zero extra permissions).',
+                            style: TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                          )
+                        else
+                          for (final asset in o.mediaAssets.take(10))
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    asset['kind'] == 'video'
+                                        ? Icons.videocam_outlined
+                                        : Icons.image_outlined,
+                                    size: 16,
+                                    color: JarvisTheme.accent,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${asset['name']} • ${(((asset['size_bytes'] as num?)?.toInt() ?? 0) / 1024).round()} KB • ${asset['source'] == 'user_upload' ? 'upload' : 'store'}',
+                                      style: const TextStyle(fontSize: 11, color: JarvisTheme.textPrimary),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(Icons.delete_outline_rounded, size: 16, color: JarvisTheme.textSecondary),
+                                    tooltip: 'Delete media asset',
+                                    onPressed: () async {
+                                      final name = asset['name']?.toString() ?? '';
+                                      final ok = await o.deleteMediaAsset(name);
+                                      if (mounted) {
+                                        setState(() => _statusMsg = ok ? 'Removed $name.' : 'Could not remove $name.');
+                                      }
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Memory Controls'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextField(
+                          controller: _memKeyController,
+                          decoration: const InputDecoration(hintText: 'Memory label (e.g. brand_voice)'),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _memValController,
+                          decoration: const InputDecoration(hintText: 'Value to remember across sessions'),
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.tonal(
+                          onPressed: () async {
+                            final k = _memKeyController.text.trim();
+                            final v = _memValController.text.trim();
+                            if (k.isEmpty || v.isEmpty) {
+                              setState(() => _statusMsg = 'Enter both a memory label and value.');
+                              return;
+                            }
+                            await o.saveUserMemory(k, v);
+                            _memKeyController.clear();
+                            _memValController.clear();
+                            if (mounted) {
+                              setState(() => _statusMsg = 'Saved memory "$k".');
+                            }
+                          },
+                          child: const Text('Save Memory'),
+                        ),
+                        const SizedBox(height: 10),
+                        Builder(
+                          builder: (_) {
+                            final userMems = o.memories.where((m) => !_isInternalMemoryKey(m['key_name']?.toString() ?? '')).toList();
+                            final internalCount = o.memories.length - userMems.length;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (userMems.isEmpty)
+                                  const Text(
+                                    'No custom memories saved yet.',
+                                    style: TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                                  )
+                                else
+                                  for (final m in userMems.take(12))
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '${m['key_name']}: ${m['content']}',
+                                            style: const TextStyle(fontSize: 11, color: JarvisTheme.textPrimary),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          icon: const Icon(Icons.close_rounded, size: 15, color: JarvisTheme.textSecondary),
+                                          tooltip: 'Delete memory',
+                                          onPressed: () async {
+                                            final id = m['id']?.toString() ?? '';
+                                            await o.deleteUserMemory(id);
+                                            if (mounted) {
+                                              setState(() => _statusMsg = 'Deleted memory "${m['key_name']}".');
+                                            }
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                if (internalCount > 0) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '$internalCount internal state record(s) (reminders, evolution, collaboration) preserved automatically.',
+                                    style: const TextStyle(fontSize: 10, color: JarvisTheme.textSecondary),
+                                  ),
+                                ],
+                              ],
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -649,6 +839,17 @@ class _SettingsSheetState extends State<SettingsSheet> {
         );
       },
     );
+  }
+
+  static bool _isInternalMemoryKey(String key) {
+    final k = key.toLowerCase();
+    return k.endsWith('_v1') ||
+        k.startsWith('evolution_') ||
+        k.startsWith('prompt_profile') ||
+        k.startsWith('delegation_') ||
+        k.startsWith('task_checkpoint') ||
+        k.startsWith('business_') ||
+        k.startsWith('jarvis_policy');
   }
 
   Widget _sectionLabel(String label) => Text(

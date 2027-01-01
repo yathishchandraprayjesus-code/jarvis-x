@@ -41,6 +41,7 @@ class MainActivity : FlutterActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingPermissionKey: String? = null
     private var pendingProjectionResult: MethodChannel.Result? = null
+    private var pendingMediaPickerResult: MethodChannel.Result? = null
     @Volatile
     private var micListenSession = 0
 
@@ -255,9 +256,12 @@ class MainActivity : FlutterActivity() {
                 )
             }
             "launchCapCutWorkflow" -> runAsync(result) {
+                @Suppress("UNCHECKED_CAST")
+                val extras = (call.argument<List<String>>("extraMediaFilenames")).orEmpty()
                 apps.launchCapCutWorkflow(
                     brief = call.argument<String>("brief").orEmpty(),
                     videoFilename = call.argument<String>("videoFilename"),
+                    extraMediaFilenames = extras,
                 )
             }
             "launchAdobeExpressWorkflow" -> runAsync(result) {
@@ -266,6 +270,18 @@ class MainActivity : FlutterActivity() {
                     productImageName = call.argument<String>("productImageName"),
                 )
             }
+            "launchSocialPostWorkflow" -> runAsync(result) {
+                apps.launchSocialPostWorkflow(
+                    platform = call.argument<String>("platform").orEmpty(),
+                    caption = call.argument<String>("caption").orEmpty(),
+                    mediaFilename = call.argument<String>("mediaFilename"),
+                )
+            }
+            "listWorkspaceAssets" -> runAsync(result) { apps.listWorkspaceAssets() }
+            "deleteWorkspaceAsset" -> runAsync(result) {
+                apps.deleteWorkspaceAsset(call.argument<String>("filename").orEmpty())
+            }
+            "pickWorkspaceMedia" -> startMediaPicker(result)
             "dialContact" -> runAsync(result) {
                 apps.dialContact(
                     phoneNumber = call.argument<String>("phoneNumber").orEmpty(),
@@ -555,6 +571,23 @@ class MainActivity : FlutterActivity() {
         startActivityForResult(mgr.createScreenCaptureIntent(), REQ_SCREEN_CAPTURE)
     }
 
+    private fun startMediaPicker(result: MethodChannel.Result) {
+        pendingMediaPickerResult?.success(mapOf("ok" to false, "reason" to "Replaced by a newer media picker request."))
+        pendingMediaPickerResult = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+        }
+        runCatching {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK_MEDIA)
+        }.onFailure { err ->
+            pendingMediaPickerResult = null
+            result.success(mapOf("ok" to false, "reason" to "Could not open media picker: ${err.message ?: "unavailable"}"))
+        }
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
@@ -575,6 +608,20 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_MEDIA) {
+            val cb = pendingMediaPickerResult
+            pendingMediaPickerResult = null
+            val uri = data?.data
+            if (resultCode == Activity.RESULT_OK && uri != null) {
+                ioExecutor.execute {
+                    val imported = apps.importDocumentUri(uri)
+                    runOnUiThread { cb?.success(imported) }
+                }
+            } else {
+                cb?.success(mapOf("ok" to false, "cancelled" to true, "reason" to "Media selection cancelled."))
+            }
+            return
+        }
         if (requestCode == REQ_SCREEN_CAPTURE) {
             val cb = pendingProjectionResult
             pendingProjectionResult = null
@@ -652,5 +699,6 @@ class MainActivity : FlutterActivity() {
         private const val EVENT_CHANNEL = "jarvis_x/events"
         private const val REQ_RUNTIME_PERM = 4101
         private const val REQ_SCREEN_CAPTURE = 4102
+        private const val REQ_PICK_MEDIA = 4103
     }
 }
