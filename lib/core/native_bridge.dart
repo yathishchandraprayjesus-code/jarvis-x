@@ -51,6 +51,11 @@ abstract class JarvisBridge {
     required String body,
     required bool autoSendAuthorized,
   });
+  Future<Map<String, dynamic>> openSmsDraft({
+    required String phoneNumber,
+    required String contactName,
+    required String body,
+  });
   Future<Map<String, dynamic>> launchCanvaWorkflow({
     required String brief,
     String? productImageName,
@@ -362,6 +367,19 @@ class MethodChannelJarvisBridge implements JarvisBridge {
       'phoneNumber': phoneNumber,
       'body': body,
       'autoSendAuthorized': autoSendAuthorized,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> openSmsDraft({
+    required String phoneNumber,
+    required String contactName,
+    required String body,
+  }) {
+    return _invokeMap('openSmsDraft', {
+      'phoneNumber': phoneNumber,
+      'contactName': contactName,
+      'body': body,
     });
   }
 

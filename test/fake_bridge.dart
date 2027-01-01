@@ -277,10 +277,27 @@ class FakeJarvisBridge implements JarvisBridge {
     return {
       'ok': whatsappSentVerified,
       'status': whatsappSentVerified ? 'VERIFIED_SENT' : 'DRAFT_READY_IN_WHATSAPP',
+      'delivery_state': whatsappSentVerified ? 'SENT_VERIFIED' : 'DRAFTED',
       'verified_sent': whatsappSentVerified,
       'reason': whatsappSentVerified
           ? 'Verified WhatsApp message sent to "$contactName".'
           : 'Draft ready in WhatsApp for "$contactName".',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> openSmsDraft({
+    required String phoneNumber,
+    required String contactName,
+    required String body,
+  }) async {
+    calls.add('sms:$contactName:$phoneNumber');
+    return {
+      'ok': true,
+      'status': 'SMS_DRAFT_OPENED',
+      'delivery_state': 'HANDED_OFF',
+      'verified_sent': false,
+      'reason': 'Opened SMS draft to "$contactName" ($phoneNumber). Tap Send in Messages to confirm.',
     };
   }
 

@@ -677,6 +677,19 @@ class JarvisToolRegistry {
         'required': ['objective'],
       },
     },
+    {
+      'name': 'send_sms_draft',
+      'description': 'Resolve a real permitted Android contact and open an SMS draft via ACTION_SENDTO (smsto:). Never invents contacts and never claims the SMS was sent (delivery_state: HANDED_OFF).',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'contact_name': {'type': 'STRING'},
+          'phone_number': {'type': 'STRING'},
+          'message': {'type': 'STRING'},
+        },
+        'required': ['message'],
+      },
+    },
   ];
 
   Future<ToolDispatchResult> dispatch(String name, Map<String, dynamic> args) async {
@@ -929,6 +942,9 @@ class JarvisToolRegistry {
 
       case 'send_whatsapp_message':
         return _handleWhatsApp(args);
+
+      case 'send_sms_draft':
+        return _handleSmsDraft(args);
 
       case 'get_latest_product':
         return ToolDispatchResult(payload: await bridge.getLatestProduct());
@@ -1820,9 +1836,69 @@ class JarvisToolRegistry {
       body: message,
       autoSendAuthorized: true,
     );
+    final deliveryState = res['delivery_state']?.toString() ??
+        (res['verified_sent'] == true ? 'SENT_VERIFIED' : 'DRAFTED');
+    final badge = switch (deliveryState) {
+      'SENT_VERIFIED' => 'Verified sent',
+      'HANDED_OFF' => 'Handed off',
+      'FAILED_OR_BLOCKED' => 'Send blocked',
+      _ => 'Draft ready',
+    };
     return ToolDispatchResult(
       payload: res,
-      statusBadge: res['verified_sent'] == true ? 'Verified sent' : 'Draft ready',
+      statusBadge: badge,
+    );
+  }
+
+  Future<ToolDispatchResult> _handleSmsDraft(Map<String, dynamic> args) async {
+    var name = args['contact_name']?.toString().trim() ?? '';
+    var phone = args['phone_number']?.toString().trim() ?? '';
+    final message = args['message']?.toString().trim() ?? '';
+    if (message.isEmpty) {
+      return const ToolDispatchResult(
+        payload: {'ok': false, 'reason': 'SMS message body is required.'},
+      );
+    }
+    if (phone.isEmpty && name.isNotEmpty) {
+      final lookup = await bridge.resolveContacts(name);
+      if (lookup['ok'] != true) {
+        return ToolDispatchResult(payload: lookup, statusBadge: 'Contacts needed');
+      }
+      final matches = (lookup['matches'] as List?)?.whereType<Map>().toList() ?? [];
+      if (matches.isEmpty) {
+        return ToolDispatchResult(
+          payload: {'ok': false, 'reason': 'No contact matched "$name" (including partial, alias, nickname, and phonetic search).'},
+        );
+      }
+      final ambiguous = lookup['ambiguous'] == true || matches.length > 1;
+      final topScore = (matches.first['score'] as num?)?.toInt() ?? 100;
+      if (ambiguous || topScore < 75) {
+        return ToolDispatchResult(
+          payload: {
+            'ok': false,
+            'status': 'AMBIGUOUS_CONTACT',
+            'reason': 'Closest matches for "$name": ${_formatCandidateList(matches)}. Specify which person to text.',
+            'matches': matches,
+          },
+          statusBadge: 'Pick contact',
+        );
+      }
+      name = matches.first['name']?.toString().trim() ?? name;
+      phone = matches.first['phone']?.toString() ?? '';
+    }
+    if (phone.isEmpty) {
+      return const ToolDispatchResult(
+        payload: {'ok': false, 'reason': 'Recipient contact or phone number is required for SMS.'},
+      );
+    }
+    final res = await bridge.openSmsDraft(
+      phoneNumber: phone,
+      contactName: name.isEmpty ? phone : name,
+      body: message,
+    );
+    return ToolDispatchResult(
+      payload: res,
+      statusBadge: res['ok'] == true ? 'Handed off (SMS)' : 'SMS unavailable',
     );
   }
 }

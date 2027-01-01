@@ -181,9 +181,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           children: [
                             for (final prompt in const [
                               'Start a campaign',
-                              'What\'s happening?',
+                              'Open WhatsApp',
                               'Check orders',
-                              'Find customers',
+                              'What\'s happening?',
                             ])
                               ActionChip(
                                 label: Text(prompt, style: const TextStyle(fontSize: 12)),

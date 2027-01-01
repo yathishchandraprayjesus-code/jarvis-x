@@ -243,6 +243,13 @@ class MainActivity : FlutterActivity() {
                     autoSendAuthorized = call.argument<Boolean>("autoSendAuthorized") ?: false,
                 )
             }
+            "openSmsDraft" -> runAsync(result) {
+                apps.openSmsDraft(
+                    phoneNumber = call.argument<String>("phoneNumber").orEmpty(),
+                    contactName = call.argument<String>("contactName").orEmpty(),
+                    body = call.argument<String>("body").orEmpty(),
+                )
+            }
             "launchCanvaWorkflow" -> runAsync(result) {
                 apps.launchCanvaWorkflow(
                     brief = call.argument<String>("brief").orEmpty(),

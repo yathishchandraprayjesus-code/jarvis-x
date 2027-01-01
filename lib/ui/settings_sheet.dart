@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
@@ -708,17 +711,36 @@ class _SettingsSheetState extends State<SettingsSheet> {
                         else
                           for (final asset in o.mediaAssets.take(10))
                             Padding(
-                              padding: const EdgeInsets.only(top: 4),
+                              padding: const EdgeInsets.only(top: 6),
                               child: Row(
                                 children: [
-                                  Icon(
-                                    asset['kind'] == 'video'
-                                        ? Icons.videocam_outlined
-                                        : Icons.image_outlined,
-                                    size: 16,
-                                    color: JarvisTheme.accent,
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      width: 36,
+                                      height: 36,
+                                      color: JarvisTheme.surface,
+                                      child: asset['kind'] != 'video' &&
+                                              (asset['path']?.toString().isNotEmpty == true)
+                                          ? Image.file(
+                                              File(asset['path'].toString()),
+                                              fit: BoxFit.cover,
+                                              errorBuilder: (_, _, _) => const Icon(
+                                                Icons.image_outlined,
+                                                size: 16,
+                                                color: JarvisTheme.accent,
+                                              ),
+                                            )
+                                          : Icon(
+                                              asset['kind'] == 'video'
+                                                  ? Icons.videocam_outlined
+                                                  : Icons.image_outlined,
+                                              size: 16,
+                                              color: JarvisTheme.accent,
+                                            ),
+                                    ),
                                   ),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
                                       '${asset['name']} • ${(((asset['size_bytes'] as num?)?.toInt() ?? 0) / 1024).round()} KB • ${asset['source'] == 'user_upload' ? 'upload' : 'store'}',
@@ -741,6 +763,83 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                 ],
                               ),
                             ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _sectionLabel('Tool Status & Error Diagnostics'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _BucketPill(
+                              label: o.voice.recognizerAvailable ? 'STT Ready' : 'STT Unavailable',
+                              color: o.voice.recognizerAvailable ? JarvisTheme.accent : JarvisTheme.danger,
+                            ),
+                            _BucketPill(
+                              label: o.vision.active ? 'Vision On' : 'Vision Off',
+                              color: o.vision.active ? JarvisTheme.accent : JarvisTheme.textSecondary,
+                            ),
+                            _BucketPill(
+                              label: o.aiConfig.configured ? 'AI Connected' : 'Local Intent Mode',
+                              color: o.aiConfig.configured ? JarvisTheme.accent : JarvisTheme.warning,
+                            ),
+                            _BucketPill(
+                              label: '${o.scheduler.tasks.where((t) => t.status == TaskStatus.failed).length} Failed',
+                              color: o.scheduler.tasks.any((t) => t.status == TaskStatus.failed)
+                                  ? JarvisTheme.danger
+                                  : JarvisTheme.accent,
+                            ),
+                          ],
+                        ),
+                        if (o.lastErrorMessage.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Last error: ${o.lastErrorMessage}',
+                            style: const TextStyle(fontSize: 11, color: JarvisTheme.danger),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final diagText = 'JARVIS X Diagnostics\n'
+                                    'Project: ${o.activeProject.name}\n'
+                                    'Permissions: ${o.grantedPermissionCount} granted, ${o.missingPermissionCount} missing, ${o.restrictedPermissionCount} restricted\n'
+                                    'STT: ${o.voice.recognizerAvailable} (${o.voice.recognizerPackage})\n'
+                                    'Vision: ${o.vision.active}\n'
+                                    'AI mode: ${o.aiConfig.mode} (${o.aiConfig.model})\n'
+                                    'Active tasks: ${o.scheduler.activeTasks.length}\n'
+                                    'Last error: ${o.lastErrorMessage.isEmpty ? "none" : o.lastErrorMessage}';
+                                await Clipboard.setData(ClipboardData(text: diagText));
+                                if (mounted) {
+                                  setState(() => _statusMsg = 'Copied live diagnostics to clipboard.');
+                                }
+                              },
+                              icon: const Icon(Icons.copy_rounded, size: 15),
+                              label: const Text('Copy Diagnostics', style: TextStyle(fontSize: 12)),
+                            ),
+                            if (o.lastErrorMessage.isNotEmpty)
+                              TextButton(
+                                onPressed: () {
+                                  o.clearLastError();
+                                  setState(() => _statusMsg = 'Cleared last error banner.');
+                                },
+                                child: const Text('Clear Error', style: TextStyle(fontSize: 12)),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
                   ),

@@ -1551,4 +1551,159 @@ void main() {
       expect(res.payload['media_count'], 3);
     });
   });
+
+  group('Ultimate master repair: IntentEngine, follow-up context, SMS handoff, multi-step, projects & timeout', () {
+    test('Polite English & Tenglish commands execute real intents instead of canned Direct Mode text', () async {
+      await orchestrator.submitUserMessage('Hey Jarvis, please open WhatsApp.');
+      expect(bridge.calls.any((c) => c == 'openApp:WhatsApp'), isTrue);
+
+      await orchestrator.submitUserMessage('Can you open Instagram please?');
+      expect(bridge.calls.any((c) => c == 'openApp:Instagram'), isTrue);
+
+      await orchestrator.submitUserMessage('Create a video for our Crown Hoodie');
+      expect(bridge.calls.any((c) => c.startsWith('google_flow:')), isTrue);
+
+      await orchestrator.submitUserMessage('Design a poster for our hoodie');
+      expect(bridge.calls.any((c) => c.startsWith('canva:')), isTrue);
+
+      await orchestrator.submitUserMessage('Launch a campaign for our Crown Hoodie');
+      expect(orchestrator.delegation.workflows.any((w) => w.objective.contains('Crown Hoodie')), isTrue);
+
+      await orchestrator.submitUserMessage('whatsapp open cheyi');
+      expect(bridge.calls.where((c) => c == 'openApp:whatsapp').isNotEmpty, isTrue);
+
+      await orchestrator.submitUserMessage('xyzzy blorpt');
+      expect(orchestrator.messages.last.content, isNot(contains('I can directly run GRACE OF LORD marketing')));
+      expect(orchestrator.messages.last.statusBadge, 'Clarify');
+    });
+
+    test('Follow-up context resolves "Message Mom" -> body reply and ambiguous contact number choice', () async {
+      bridge.contactsResult = {
+        'ok': true,
+        'ambiguous': false,
+        'count': 1,
+        'matches': [
+          {'name': 'Mom', 'phone': '+919999900001', 'score': 100, 'match_reason': 'family_alias'},
+        ],
+      };
+      await orchestrator.setMessagingPolicy(MessagingPolicy.askUntrusted);
+      await orchestrator.setTrustedContacts('Mom');
+      await orchestrator.submitUserMessage('Message Mom');
+      expect(orchestrator.messages.last.statusBadge, 'Message needed');
+      expect(orchestrator.pendingInteraction, isNotNull);
+
+      await orchestrator.submitUserMessage('I will be home in 5 minutes');
+      expect(bridge.calls.any((c) => c.startsWith('whatsapp:Mom')), isTrue);
+      expect(orchestrator.pendingInteraction, isNull);
+
+      // Ambiguous call followed by numeric selection "2".
+      bridge.contactsResult = {
+        'ok': true,
+        'ambiguous': true,
+        'count': 2,
+        'matches': [
+          {'name': 'Rahul Kumar', 'phone': '+919999900011', 'score': 82, 'match_reason': 'token'},
+          {'name': 'Raahul Varma', 'phone': '+919999900022', 'score': 76, 'match_reason': 'phonetic'},
+        ],
+      };
+      await orchestrator.submitUserMessage('Call Rahul');
+      expect(orchestrator.messages.last.statusBadge, 'Pick contact');
+      await orchestrator.submitUserMessage('2');
+      expect(bridge.calls.any((c) => c == 'dial:+919999900022'), isTrue);
+      expect(orchestrator.pendingInteraction, isNull);
+    });
+
+    test('Send SMS hands off honestly with HANDED_OFF and never claims SENT_VERIFIED', () async {
+      bridge.contactsResult = {
+        'ok': true,
+        'ambiguous': false,
+        'count': 1,
+        'matches': [
+          {'name': 'Dad', 'phone': '+919999900009', 'score': 100, 'match_reason': 'family_alias'},
+        ],
+      };
+      await orchestrator.submitUserMessage('Send SMS to Dad I reached');
+      expect(bridge.calls.any((c) => c == 'sms:Dad:+919999900009'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, 'Handed off (SMS)');
+    });
+
+    test('Multi-step commands split safely while single messages containing "and" stay intact', () async {
+      await orchestrator.submitUserMessage('Open Canva and check orders');
+      expect(bridge.calls.any((c) => c.startsWith('canva:')), isTrue);
+      expect(orchestrator.messages.last.statusBadge, contains('2 steps'));
+
+      bridge.contactsResult = {
+        'ok': true,
+        'ambiguous': false,
+        'count': 1,
+        'matches': [
+          {'name': 'Mom', 'phone': '+919999900001', 'score': 100, 'match_reason': 'family_alias'},
+        ],
+      };
+      await orchestrator.setMessagingPolicy(MessagingPolicy.alwaysAsk);
+      await orchestrator.submitUserMessage('Tell Mom I am coming and buy milk');
+      expect(orchestrator.messages.last.approval?.description, contains('I am coming and buy milk'));
+    });
+
+    test('Natural memory, project, and error commands work end-to-end', () async {
+      await orchestrator.submitUserMessage('Remember that launch time is Friday 6pm');
+      expect(orchestrator.messages.last.statusBadge, 'Memory saved');
+
+      await orchestrator.submitUserMessage('What do you remember?');
+      expect(orchestrator.messages.last.content, contains('Friday 6pm'));
+
+      await orchestrator.submitUserMessage('Forget launch time');
+      expect(orchestrator.messages.last.statusBadge, 'Memory deleted');
+
+      await orchestrator.submitUserMessage('Create project Autumn Drop');
+      expect(orchestrator.activeProject.name, 'Autumn Drop');
+      await orchestrator.submitUserMessage('List projects');
+      expect(orchestrator.messages.last.content, contains('Autumn Drop'));
+    });
+
+    test('ResourceScheduler enforces hard per-job timeout and releases resource lock', () async {
+      final stuck = await orchestrator.scheduler.submit(
+        title: 'Hung job',
+        assignedAgent: 'test',
+        exclusiveResource: DeviceResource.network,
+        maxRetries: 0,
+        timeout: const Duration(milliseconds: 50),
+        work: (token, update) async {
+          await Future<void>.delayed(const Duration(seconds: 5));
+          return const TaskExecutionOutcome(status: TaskStatus.completed);
+        },
+      );
+      final nextRan = Completer<bool>();
+      await orchestrator.scheduler.submit(
+        title: 'Follow-up job',
+        assignedAgent: 'test',
+        exclusiveResource: DeviceResource.network,
+        work: (token, update) async {
+          nextRan.complete(true);
+          return const TaskExecutionOutcome(status: TaskStatus.completed, summary: 'Ran after timeout');
+        },
+      );
+      expect(await nextRan.future.timeout(const Duration(seconds: 2)), isTrue);
+      final failed = orchestrator.scheduler.tasks.firstWhere((t) => t.id == stuck.id);
+      expect(failed.status, TaskStatus.failed);
+      expect(failed.errorMessage, contains('Timed out'));
+    });
+
+    test('Transient Gemini NETWORK_ERROR falls back to local IntentEngine and records lastErrorMessage', () async {
+      bridge.aiConfig = const AiConfigStatus(configured: true, mode: 'backend', model: 'gemini-3.5-flash-lite');
+      bridge.aiHandler = (_, _) => {
+        'ok': false,
+        'error_code': 'NETWORK_ERROR',
+        'error_message': 'Could not reach AI service.',
+      };
+      final onlineOrch = AssistantOrchestrator(bridge: bridge);
+      addTearDown(onlineOrch.dispose);
+      await onlineOrch.initialize();
+
+      await onlineOrch.submitUserMessage('Open Instagram');
+      expect(bridge.calls.any((c) => c == 'openApp:Instagram'), isTrue);
+      expect(onlineOrch.lastErrorMessage, contains('NETWORK_ERROR'));
+      expect(onlineOrch.messages.last.content, contains('ran locally'));
+    });
+  });
 }

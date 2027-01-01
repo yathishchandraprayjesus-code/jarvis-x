@@ -1,12 +1,15 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../core/orchestrator.dart';
 import 'jarvis_theme.dart';
 
-/// Compact GRACE OF LORD Fourthwall Business Workspace sheet.
+/// Compact GRACE OF LORD & multi-project Business Workspace sheet.
 ///
 /// Strictly factual: displays real storefront audits, sampled products,
-/// monitors, and organic workflow triggers without inventing sales or orders.
+/// project management, workspace media previews, and organic workflow triggers
+/// without inventing sales or orders.
 class BusinessSheet extends StatefulWidget {
   const BusinessSheet({super.key, required this.orchestrator});
 
@@ -18,6 +21,7 @@ class BusinessSheet extends StatefulWidget {
 
 class _BusinessSheetState extends State<BusinessSheet> {
   final _urlController = TextEditingController();
+  final _projectNameController = TextEditingController();
   String? _statusMsg;
 
   @override
@@ -29,6 +33,7 @@ class _BusinessSheetState extends State<BusinessSheet> {
   @override
   void dispose() {
     _urlController.dispose();
+    _projectNameController.dispose();
     super.dispose();
   }
 
@@ -50,7 +55,8 @@ class _BusinessSheetState extends State<BusinessSheet> {
     return ListenableBuilder(
       listenable: widget.orchestrator,
       builder: (context, _) {
-        final bw = widget.orchestrator.business;
+        final o = widget.orchestrator;
+        final bw = o.business;
         final audit = bw.lastAudit;
         final products = (audit?['sampled_products'] as List?)?.whereType<Map>().toList() ?? [];
         final issues = (audit?['issues'] as List?)?.map((e) => e.toString()).toList() ?? [];
@@ -65,7 +71,7 @@ class _BusinessSheetState extends State<BusinessSheet> {
             ),
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.8,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.84,
               ),
               child: ListView(
                 shrinkWrap: true,
@@ -91,11 +97,89 @@ class _BusinessSheetState extends State<BusinessSheet> {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
-                    'GRACE OF LORD — USA & UK (Zero Budget) • Public audit, AI campaigns & order checks',
-                    style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                  Text(
+                    'Active project: ${o.activeProject.name} • USA & UK (Zero Budget)',
+                    style: const TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final p in o.projects)
+                        InputChip(
+                          label: Text(p.name, style: const TextStyle(fontSize: 11)),
+                          selected: p.id == o.activeProjectId,
+                          onSelected: (_) async {
+                            await o.setActiveProject(p.id);
+                            if (p.storefrontUrl.isNotEmpty) _urlController.text = p.storefrontUrl;
+                          },
+                          onDeleted: o.projects.length > 1
+                              ? () => o.deleteProject(p.id)
+                              : null,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _projectNameController,
+                          decoration: const InputDecoration(hintText: 'Add project name...'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: () async {
+                          final name = _projectNameController.text.trim();
+                          if (name.isEmpty) return;
+                          await o.createProject(name, storefrontUrl: _urlController.text.trim());
+                          _projectNameController.clear();
+                          if (mounted) setState(() => _statusMsg = 'Created project "$name".');
+                        },
+                        child: const Text('Add'),
+                      ),
+                    ],
+                  ),
+                  if (o.mediaAssets.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: 60,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: o.mediaAssets.take(10).length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (_, idx) {
+                          final a = o.mediaAssets[idx];
+                          final path = a['path']?.toString() ?? '';
+                          final isVideo = a['kind'] == 'video';
+                          return ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              width: 60,
+                              height: 60,
+                              color: JarvisTheme.surfaceRaised,
+                              child: !isVideo && path.isNotEmpty
+                                  ? Image.file(
+                                      File(path),
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) => const Icon(
+                                        Icons.image_outlined,
+                                        color: JarvisTheme.accent,
+                                      ),
+                                    )
+                                  : Icon(
+                                      isVideo ? Icons.videocam_outlined : Icons.image_outlined,
+                                      color: JarvisTheme.accent,
+                                    ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
                   TextField(
                     controller: _urlController,
                     keyboardType: TextInputType.url,

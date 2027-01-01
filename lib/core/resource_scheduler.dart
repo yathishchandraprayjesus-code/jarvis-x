@@ -69,6 +69,7 @@ class _QueuedJob {
     required this.resource,
     required this.work,
     required this.seq,
+    this.timeout = const Duration(seconds: 90),
   });
 
   final String taskId;
@@ -78,6 +79,7 @@ class _QueuedJob {
   final DeviceResource? resource;
   final TaskWorkFn work;
   final int seq;
+  final Duration timeout;
 }
 
 /// Real concurrent task scheduler supporting:
@@ -269,6 +271,7 @@ class ResourceScheduler extends ChangeNotifier {
     TaskPriority priority = TaskPriority.normal,
     List<String> dependsOn = const [],
     int maxRetries = 1,
+    Duration timeout = const Duration(seconds: 90),
     String? recoveryKey,
     Map<String, dynamic> recoveryPayload = const {},
     String? dedupeKey,
@@ -321,6 +324,7 @@ class ResourceScheduler extends ChangeNotifier {
         resource: exclusiveResource,
         work: work,
         seq: _seq,
+        timeout: timeout,
       ),
     );
     _pump();
@@ -429,7 +433,13 @@ class ResourceScheduler extends ChangeNotifier {
       for (var attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           await token.checkpoint();
-          finalOutcome = await job.work(token, update);
+          finalOutcome = await job.work(token, update).timeout(
+            job.timeout,
+            onTimeout: () => throw TimeoutException(
+              'Timed out after ${job.timeout.inSeconds}s.',
+              job.timeout,
+            ),
+          );
           break;
         } on TaskCancelledException {
           rethrow;
@@ -440,7 +450,9 @@ class ResourceScheduler extends ChangeNotifier {
             if (cur != null && !cur.status.isTerminal) {
               await _commit(cur.copyWith(
                 retryCount: attempt,
-                stepLabel: 'Retrying ($attempt/${maxAttempts - 1}) after error...',
+                stepLabel: err is TimeoutException
+                    ? 'Timed out — retrying ($attempt/${maxAttempts - 1})...'
+                    : 'Retrying ($attempt/${maxAttempts - 1}) after error...',
                 updatedAt: DateTime.now().toUtc().toIso8601String(),
               ));
             }

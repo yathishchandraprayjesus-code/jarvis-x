@@ -94,7 +94,18 @@ void main() {
     expect(find.text('Media Library'), findsOneWidget);
     expect(find.text('Add Photo / Video'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Save Memory'));
+    await tester.ensureVisible(find.text('Tool Status & Error Diagnostics'));
+    expect(find.text('Copy Diagnostics'), findsOneWidget);
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Save Memory'),
+      120,
+      scrollable: find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
     expect(find.text('Memory Controls'), findsOneWidget);
     expect(find.text('Save Memory'), findsOneWidget);
 
@@ -104,7 +115,8 @@ void main() {
     // Open GRACE OF LORD Business workspace sheet.
     await tester.tap(find.byIcon(Icons.storefront_outlined));
     await tester.pumpAndSettle();
-    expect(find.text('GRACE OF LORD'), findsOneWidget);
+    expect(find.text('GRACE OF LORD'), findsNWidgets(2));
+    expect(find.text('Add project name...'), findsOneWidget);
     expect(find.text('Save & Audit'), findsOneWidget);
     expect(find.text('Start Campaign'), findsOneWidget);
     expect(find.text('Check Orders'), findsOneWidget);
@@ -136,6 +148,9 @@ void main() {
     await tester.tap(find.byIcon(Icons.layers_outlined));
     await tester.pumpAndSettle();
 
+    expect(find.text('All (1)'), findsOneWidget);
+    expect(find.text('History (0)'), findsOneWidget);
+    expect(find.text('Errors (0)'), findsOneWidget);
     expect(find.text('Workflows'), findsOneWidget);
     expect(find.text('GRACE OF LORD Marketing'), findsOneWidget);
     expect(find.text('Working'), findsOneWidget);

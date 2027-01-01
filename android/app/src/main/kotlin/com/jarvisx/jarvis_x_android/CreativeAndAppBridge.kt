@@ -713,6 +713,7 @@ class CreativeAndAppBridge(private val context: Context) {
             return mapOf(
                 "ok" to true,
                 "status" to "DRAFT_READY_IN_WHATSAPP",
+                "delivery_state" to "DRAFTED",
                 "verified_sent" to false,
                 "reason" to "Opened WhatsApp chat for \"$contactName\" with your message ready. Tap Send to confirm.",
             )
@@ -721,6 +722,7 @@ class CreativeAndAppBridge(private val context: Context) {
             return mapOf(
                 "ok" to true,
                 "status" to "DRAFT_READY_NO_ACCESSIBILITY",
+                "delivery_state" to "HANDED_OFF",
                 "verified_sent" to false,
                 "reason" to "Opened WhatsApp chat for \"$contactName\". Enable Device Control in Settings to verify recipient and send automatically.",
             )
@@ -729,6 +731,7 @@ class CreativeAndAppBridge(private val context: Context) {
             return mapOf(
                 "ok" to true,
                 "status" to "DRAFT_READY_PAUSED",
+                "delivery_state" to "DRAFTED",
                 "verified_sent" to false,
                 "reason" to "Automation is paused; opened WhatsApp chat for \"$contactName\" without sending.",
             )
@@ -766,6 +769,7 @@ class CreativeAndAppBridge(private val context: Context) {
             return mapOf(
                 "ok" to false,
                 "status" to "SAFETY_BLOCKED_HEADER_MISMATCH",
+                "delivery_state" to "FAILED_OR_BLOCKED",
                 "verified_sent" to false,
                 "reason" to "Safety check blocked auto-send: WhatsApp conversation header did not confirm recipient \"$contactName\".",
             )
@@ -785,6 +789,7 @@ class CreativeAndAppBridge(private val context: Context) {
         return mapOf(
             "ok" to sent,
             "status" to if (sent) "VERIFIED_SENT" else "SEND_UNVERIFIED",
+            "delivery_state" to if (sent) "SENT_VERIFIED" else "HANDED_OFF",
             "verified_sent" to sent,
             "reason" to if (sent) {
                 "Sent and verified WhatsApp message to \"$contactName\"."
@@ -792,6 +797,49 @@ class CreativeAndAppBridge(private val context: Context) {
                 "Chat verified for \"$contactName\", but Send could not be confirmed automatically."
             },
         )
+    }
+
+    /**
+     * Opens the user's SMS app via ACTION_SENDTO (`smsto:`) with prefilled text.
+     * Never bypasses OS/app safeguards and never claims the SMS was sent.
+     */
+    fun openSmsDraft(
+        phoneNumber: String,
+        contactName: String,
+        body: String,
+    ): Map<String, Any?> {
+        val cleaned = phoneNumber.replace(Regex("[^0-9+]"), "")
+        if (cleaned.length < 7) {
+            return mapOf(
+                "ok" to false,
+                "status" to "INVALID_PHONE",
+                "delivery_state" to "FAILED_OR_BLOCKED",
+                "verified_sent" to false,
+                "reason" to "No valid phone number resolved for SMS to \"$contactName\".",
+            )
+        }
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$cleaned")).apply {
+            putExtra("sms_body", body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val started = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
+        return if (started) {
+            mapOf(
+                "ok" to true,
+                "status" to "SMS_DRAFT_OPENED",
+                "delivery_state" to "HANDED_OFF",
+                "verified_sent" to false,
+                "reason" to "Opened SMS draft to \"$contactName\" ($cleaned). Tap Send in Messages to confirm.",
+            )
+        } else {
+            mapOf(
+                "ok" to false,
+                "status" to "APP_NOT_INSTALLED",
+                "delivery_state" to "FAILED_OR_BLOCKED",
+                "verified_sent" to false,
+                "reason" to "No SMS messaging app is available on this device.",
+            )
+        }
     }
 
     fun getLatestProduct(): Map<String, Any?> {
@@ -1589,6 +1637,7 @@ class CreativeAndAppBridge(private val context: Context) {
                 val ext = f.extension.lowercase(Locale.ROOT)
                 mapOf(
                     "name" to f.name,
+                    "path" to f.absolutePath,
                     "kind" to if (ext in setOf("mp4", "mov", "mkv", "webm")) "video" else "image",
                     "size_bytes" to f.length(),
                     "modified_ms" to f.lastModified(),
@@ -1647,6 +1696,7 @@ class CreativeAndAppBridge(private val context: Context) {
             mapOf(
                 "ok" to true,
                 "name" to target.name,
+                "path" to target.absolutePath,
                 "kind" to kind,
                 "size_bytes" to target.length(),
                 "reason" to "Added ${target.name} (${target.length() / 1024} KB) to your media library.",

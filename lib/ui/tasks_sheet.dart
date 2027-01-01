@@ -7,18 +7,32 @@ import 'jarvis_theme.dart';
 
 /// Compact live multitasking sheet displaying delegated AI-to-AI workflow stages
 /// (Planning, Delegating, Working, Reviewing, Completed, Failed) and individual tasks.
-class TasksSheet extends StatelessWidget {
+class TasksSheet extends StatefulWidget {
   const TasksSheet({super.key, required this.orchestrator});
 
   final AssistantOrchestrator orchestrator;
 
   @override
+  State<TasksSheet> createState() => _TasksSheetState();
+}
+
+class _TasksSheetState extends State<TasksSheet> {
+  String _filter = 'all'; // 'all' | 'history' | 'errors'
+
+  @override
   Widget build(BuildContext context) {
+    final orchestrator = widget.orchestrator;
     return ListenableBuilder(
       listenable: orchestrator,
       builder: (context, _) {
-        final tasks = orchestrator.scheduler.tasks;
-        final workflows = orchestrator.delegation.workflows;
+        final allTasks = orchestrator.scheduler.tasks;
+        final failedTasks = allTasks.where((t) => t.status == TaskStatus.failed).toList();
+        final tasks = switch (_filter) {
+          'history' => allTasks.where((t) => t.status.isTerminal).toList(),
+          'errors' => failedTasks,
+          _ => allTasks,
+        };
+        final workflows = _filter == 'all' ? orchestrator.delegation.workflows : const <DelegatedWorkflow>[];
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
@@ -49,34 +63,80 @@ class TasksSheet extends StatelessWidget {
                     ),
                     const Spacer(),
                     Text(
-                      '${orchestrator.scheduler.activeTasks.length} active',
+                      '${orchestrator.scheduler.activeTasks.length} active • up to ${orchestrator.scheduler.maxConcurrent} parallel',
                       style: const TextStyle(
-                        fontSize: 13,
+                        fontSize: 12,
                         color: JarvisTheme.textSecondary,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
-                if (tasks.isEmpty && workflows.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 32),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final opt in [
+                      ('all', 'All (${allTasks.length + orchestrator.delegation.workflows.length})'),
+                      ('history', 'History (${allTasks.where((t) => t.status.isTerminal).length})'),
+                      ('errors', 'Errors (${failedTasks.length + (orchestrator.lastErrorMessage.isNotEmpty ? 1 : 0)})'),
+                    ])
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(opt.$2, style: const TextStyle(fontSize: 11)),
+                        selected: _filter == opt.$1,
+                        onSelected: (_) => setState(() => _filter = opt.$1),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (tasks.isEmpty && workflows.isEmpty && !(_filter == 'errors' && orchestrator.lastErrorMessage.isNotEmpty))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 32),
                     child: Center(
                       child: Text(
-                        'No tasks yet. Background, AI-to-AI, and external app workflows appear here.',
+                        _filter == 'errors'
+                            ? 'No recorded errors or failed tasks.'
+                            : (_filter == 'history'
+                                ? 'No completed or cancelled tasks yet.'
+                                : 'No tasks yet. Background, AI-to-AI, and external app workflows appear here.'),
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: JarvisTheme.textSecondary, fontSize: 14),
+                        style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 14),
                       ),
                     ),
                   )
                 else
                   ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(context).height * 0.62,
+                      maxHeight: MediaQuery.sizeOf(context).height * 0.6,
                     ),
                     child: ListView(
                       shrinkWrap: true,
                       children: [
+                        if (_filter == 'errors' && orchestrator.lastErrorMessage.isNotEmpty) ...[
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: JarvisTheme.surfaceRaised,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: JarvisTheme.danger.withValues(alpha: 0.4)),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Last system error: ${orchestrator.lastErrorMessage}',
+                                    style: const TextStyle(fontSize: 12, color: JarvisTheme.danger),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: orchestrator.clearLastError,
+                                  child: const Text('Clear', style: TextStyle(fontSize: 12)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         if (workflows.isNotEmpty) ...[
                           const Text(
                             'Workflows',
@@ -95,9 +155,11 @@ class TasksSheet extends StatelessWidget {
                           const SizedBox(height: 8),
                         ],
                         if (tasks.isNotEmpty) ...[
-                          const Text(
-                            'Device Tasks',
-                            style: TextStyle(
+                          Text(
+                            _filter == 'history'
+                                ? 'Task History'
+                                : (_filter == 'errors' ? 'Failed Tasks' : 'Device Tasks'),
+                            style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: JarvisTheme.textSecondary,
