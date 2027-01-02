@@ -192,7 +192,7 @@ class CreativeAndAppBridge(private val context: Context) {
             key.contains("whatsapp business") || key == "wa business" -> listOf("com.whatsapp.w4b")
             key.contains("whatsapp") || key == "wa" || key.contains("వాట్సాప్") ->
                 listOf("com.whatsapp", "com.whatsapp.w4b")
-            key.contains("instagram") || key == "insta" || key == "ig" || key.contains("ఇన్‌స్టా") ->
+            key.contains("instagram") || Regex("\\b(insta|ig)\\b").containsMatchIn(key) || key.contains("ఇన్‌స్టా") ->
                 listOf("com.instagram.android")
             key.contains("messenger") || key.contains("fb messenger") ->
                 listOf("com.facebook.orca")
@@ -511,7 +511,7 @@ class CreativeAndAppBridge(private val context: Context) {
         runCatching {
             var scanned = 0
             appContext.contentResolver.query(uri, projection, null, null, null)?.use { c ->
-                while (c.moveToNext() && scanned < 2500) {
+                while (c.moveToNext() && scanned < 5000) {
                     scanned++
                     val contactId = c.getString(0).orEmpty()
                     val name = c.getString(1)?.trim().orEmpty()
@@ -685,6 +685,8 @@ class CreativeAndAppBridge(private val context: Context) {
             return mapOf(
                 "ok" to false,
                 "status" to "INVALID_INPUT",
+                "delivery_state" to "FAILED_OR_BLOCKED",
+                "verified_sent" to false,
                 "reason" to "Resolved phone number (>=7 digits) and non-empty message are required.",
             )
         }
@@ -694,6 +696,8 @@ class CreativeAndAppBridge(private val context: Context) {
             else -> return mapOf(
                 "ok" to false,
                 "status" to "APP_NOT_INSTALLED",
+                "delivery_state" to "FAILED_OR_BLOCKED",
+                "verified_sent" to false,
                 "reason" to "WhatsApp is not installed on this device.",
             )
         }
@@ -706,7 +710,13 @@ class CreativeAndAppBridge(private val context: Context) {
         }
         val started = runCatching { appContext.startActivity(intent); true }.getOrDefault(false)
         if (!started) {
-            return mapOf("ok" to false, "status" to "LAUNCH_FAILED", "reason" to "Could not open WhatsApp chat.")
+            return mapOf(
+                "ok" to false,
+                "status" to "LAUNCH_FAILED",
+                "delivery_state" to "FAILED_OR_BLOCKED",
+                "verified_sent" to false,
+                "reason" to "Could not open WhatsApp chat.",
+            )
         }
 
         if (!autoSendAuthorized) {
@@ -1718,7 +1728,7 @@ class CreativeAndAppBridge(private val context: Context) {
     ): Map<String, Any?> {
         val norm = normalizeAppQuery(platform)
         val (displayName, pkg) = when {
-            norm.contains("instagram") || norm == "insta" || norm == "ig" ->
+            norm.contains("instagram") || Regex("\\b(insta|ig)\\b").containsMatchIn(norm) ->
                 "Instagram" to "com.instagram.android"
             norm.contains("youtube") || norm == "yt" ->
                 "YouTube" to "com.google.android.youtube"

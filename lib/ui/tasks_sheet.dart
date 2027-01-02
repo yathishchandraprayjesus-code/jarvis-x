@@ -21,6 +21,7 @@ class _TasksSheetState extends State<TasksSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     final orchestrator = widget.orchestrator;
     return ListenableBuilder(
       listenable: orchestrator,
@@ -46,27 +47,27 @@ class _TasksSheetState extends State<TasksSheet> {
                     height: 4,
                     margin: const EdgeInsets.only(bottom: 16),
                     decoration: BoxDecoration(
-                      color: JarvisTheme.border,
+                      color: pal.border,
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
                 ),
                 Row(
                   children: [
-                    const Text(
+                    Text(
                       'Tasks',
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.w600,
-                        color: JarvisTheme.textPrimary,
+                        color: pal.textPrimary,
                       ),
                     ),
                     const Spacer(),
                     Text(
                       '${orchestrator.scheduler.activeTasks.length} active • up to ${orchestrator.scheduler.maxConcurrent} parallel',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: JarvisTheme.textSecondary,
+                        color: pal.textSecondary,
                       ),
                     ),
                   ],
@@ -100,7 +101,7 @@ class _TasksSheetState extends State<TasksSheet> {
                                 ? 'No completed or cancelled tasks yet.'
                                 : 'No tasks yet. Background, AI-to-AI, and external app workflows appear here.'),
                         textAlign: TextAlign.center,
-                        style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 14),
+                        style: TextStyle(color: pal.textSecondary, fontSize: 14),
                       ),
                     ),
                   )
@@ -117,16 +118,16 @@ class _TasksSheetState extends State<TasksSheet> {
                             margin: const EdgeInsets.only(bottom: 10),
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
-                              color: JarvisTheme.surfaceRaised,
+                              color: pal.surfaceRaised,
                               borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: JarvisTheme.danger.withValues(alpha: 0.4)),
+                              border: Border.all(color: pal.danger.withValues(alpha: 0.4)),
                             ),
                             child: Row(
                               children: [
                                 Expanded(
                                   child: Text(
                                     'Last system error: ${orchestrator.lastErrorMessage}',
-                                    style: const TextStyle(fontSize: 12, color: JarvisTheme.danger),
+                                    style: TextStyle(fontSize: 12, color: pal.danger),
                                   ),
                                 ),
                                 TextButton(
@@ -138,12 +139,12 @@ class _TasksSheetState extends State<TasksSheet> {
                           ),
                         ],
                         if (workflows.isNotEmpty) ...[
-                          const Text(
+                          Text(
                             'Workflows',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: JarvisTheme.textSecondary,
+                              color: pal.textSecondary,
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -159,10 +160,10 @@ class _TasksSheetState extends State<TasksSheet> {
                             _filter == 'history'
                                 ? 'Task History'
                                 : (_filter == 'errors' ? 'Failed Tasks' : 'Device Tasks'),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: JarvisTheme.textSecondary,
+                              color: pal.textSecondary,
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -174,12 +175,12 @@ class _TasksSheetState extends State<TasksSheet> {
                         ],
                         if (orchestrator.automations.isNotEmpty) ...[
                           const SizedBox(height: 8),
-                          const Text(
+                          Text(
                             'Automations',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: JarvisTheme.textSecondary,
+                              color: pal.textSecondary,
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -188,19 +189,19 @@ class _TasksSheetState extends State<TasksSheet> {
                               padding: const EdgeInsets.only(bottom: 6),
                               child: Text(
                                 '• ${a['name']} (${a['trigger_type']}): ${a['command']}',
-                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+                                style: TextStyle(color: pal.textSecondary, fontSize: 12),
                               ),
                             ),
                         ],
                         if (orchestrator.supervisor.history.isNotEmpty ||
                             orchestrator.supervisor.autoAssumptions.isNotEmpty) ...[
                           const SizedBox(height: 10),
-                          const Text(
+                          Text(
                             'Supervisor & Assumptions',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: JarvisTheme.accent,
+                              color: pal.accent,
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -209,7 +210,7 @@ class _TasksSheetState extends State<TasksSheet> {
                               padding: const EdgeInsets.only(bottom: 6),
                               child: Text(
                                 '• ${s.finalAppKey} (${s.finalScore}/100, ${s.rounds.length}r): ${s.summary}',
-                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+                                style: TextStyle(color: pal.textSecondary, fontSize: 11),
                               ),
                             ),
                           for (final d in orchestrator.supervisor.autoAssumptions.take(3))
@@ -217,18 +218,18 @@ class _TasksSheetState extends State<TasksSheet> {
                               padding: const EdgeInsets.only(bottom: 6),
                               child: Text(
                                 '• Auto-continued (${d.category}): ${d.assumptionNote}',
-                                style: const TextStyle(color: JarvisTheme.warning, fontSize: 11),
+                                style: TextStyle(color: pal.warning, fontSize: 11),
                               ),
                             ),
                         ],
                         if (orchestrator.collaboration.sessions.isNotEmpty) ...[
                           const SizedBox(height: 10),
-                          const Text(
+                          Text(
                             'ChatGPT ↔ Antigravity',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: JarvisTheme.accent,
+                              color: pal.accent,
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -237,18 +238,18 @@ class _TasksSheetState extends State<TasksSheet> {
                               padding: const EdgeInsets.only(bottom: 6),
                               child: Text(
                                 '• ${s.status} (${s.cycles.length}c): ${s.summary}',
-                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+                                style: TextStyle(color: pal.textSecondary, fontSize: 11),
                               ),
                             ),
                         ],
                         if (orchestrator.reminders.items.isNotEmpty) ...[
                           const SizedBox(height: 10),
-                          const Text(
+                          Text(
                             'Reminders',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: JarvisTheme.accent,
+                              color: pal.accent,
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -262,8 +263,8 @@ class _TasksSheetState extends State<TasksSheet> {
                                       '• [${r.status}] ${r.title}${r.lastResult.isNotEmpty ? ' — ${r.lastResult}' : ''}',
                                       style: TextStyle(
                                         color: r.status == 'DEFERRED_LOCKED'
-                                            ? JarvisTheme.warning
-                                            : JarvisTheme.textSecondary,
+                                            ? pal.warning
+                                            : pal.textSecondary,
                                         fontSize: 11,
                                       ),
                                     ),
@@ -271,7 +272,7 @@ class _TasksSheetState extends State<TasksSheet> {
                                   if (r.isPending)
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
-                                      icon: const Icon(Icons.close_rounded, size: 15, color: JarvisTheme.textSecondary),
+                                      icon: Icon(Icons.close_rounded, size: 15, color: pal.textSecondary),
                                       tooltip: 'Cancel reminder',
                                       onPressed: () => orchestrator.reminders.cancelReminder(r.id),
                                     ),
@@ -299,19 +300,20 @@ class _WorkflowCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     final stageColor = switch (workflow.stage) {
-      DelegationStage.completed => JarvisTheme.accent,
-      DelegationStage.failed => JarvisTheme.danger,
-      DelegationStage.reviewing => JarvisTheme.thinking,
-      _ => JarvisTheme.warning,
+      DelegationStage.completed => pal.accent,
+      DelegationStage.failed => pal.danger,
+      DelegationStage.reviewing => pal.thinking,
+      _ => pal.warning,
     };
 
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: JarvisTheme.surfaceRaised,
+        color: pal.surfaceRaised,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: JarvisTheme.border),
+        border: Border.all(color: pal.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -321,7 +323,7 @@ class _WorkflowCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   workflow.title,
-                  style: const TextStyle(color: JarvisTheme.textPrimary, fontSize: 15, fontWeight: FontWeight.w500),
+                  style: TextStyle(color: pal.textPrimary, fontSize: 15, fontWeight: FontWeight.w500),
                 ),
               ),
               Container(
@@ -342,7 +344,7 @@ class _WorkflowCard extends StatelessWidget {
             Text(
               '${workflow.reviewSummary}'
               '${workflow.refinerUsed.isNotEmpty ? ' • Refined via ${workflow.refinerUsed}' : ''}',
-              style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+              style: TextStyle(color: pal.textSecondary, fontSize: 12),
             ),
           ],
           const SizedBox(height: 8),
@@ -360,16 +362,16 @@ class _WorkflowCard extends StatelessWidget {
                             : Icons.schedule_rounded),
                     size: 14,
                     color: step.verified
-                        ? JarvisTheme.accent
+                        ? pal.accent
                         : (step.status == 'FAILED' || step.status == 'CANCELLED'
-                            ? JarvisTheme.danger
-                            : JarvisTheme.warning),
+                            ? pal.danger
+                            : pal.warning),
                   ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       '${step.title}${step.outputSummary.isNotEmpty ? ' — ${step.outputSummary}' : ''}',
-                      style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+                      style: TextStyle(color: pal.textSecondary, fontSize: 11),
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -411,7 +413,7 @@ class _WorkflowCard extends StatelessWidget {
                   workflow.stage != DelegationStage.failed)
                 TextButton(
                   onPressed: () => orchestrator.delegation.cancelWorkflow(workflow.id),
-                  style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
+                  style: TextButton.styleFrom(foregroundColor: pal.danger),
                   child: const Text('Cancel', style: TextStyle(fontSize: 12)),
                 ),
             ],
@@ -430,20 +432,21 @@ class _TaskCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     final badgeColor = switch (task.status) {
-      TaskStatus.completed => JarvisTheme.accent,
-      TaskStatus.failed => JarvisTheme.danger,
-      TaskStatus.paused || TaskStatus.waiting => JarvisTheme.warning,
-      TaskStatus.cancelled => JarvisTheme.textSecondary,
-      _ => JarvisTheme.thinking,
+      TaskStatus.completed => pal.accent,
+      TaskStatus.failed => pal.danger,
+      TaskStatus.paused || TaskStatus.waiting => pal.warning,
+      TaskStatus.cancelled => pal.textSecondary,
+      _ => pal.thinking,
     };
 
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: JarvisTheme.surfaceRaised,
+        color: pal.surfaceRaised,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: JarvisTheme.border),
+        border: Border.all(color: pal.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -453,8 +456,8 @@ class _TaskCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   task.title,
-                  style: const TextStyle(
-                    color: JarvisTheme.textPrimary,
+                  style: TextStyle(
+                    color: pal.textPrimary,
                     fontSize: 15,
                     fontWeight: FontWeight.w500,
                   ),
@@ -481,7 +484,7 @@ class _TaskCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               task.stepLabel.isNotEmpty ? task.stepLabel : task.summary,
-              style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 13),
+              style: TextStyle(color: pal.textSecondary, fontSize: 13),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -490,7 +493,7 @@ class _TaskCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               task.errorMessage,
-              style: const TextStyle(color: JarvisTheme.danger, fontSize: 12),
+              style: TextStyle(color: pal.danger, fontSize: 12),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -503,7 +506,7 @@ class _TaskCard extends StatelessWidget {
                 if (task.dependsOn.isNotEmpty) '${task.dependsOn.length} prerequisite(s)',
                 if (task.retryCount > 0) 'Retries: ${task.retryCount}',
               ].join(' • '),
-              style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+              style: TextStyle(color: pal.textSecondary, fontSize: 11),
             ),
           ],
           if (task.status.isActive || orchestrator.scheduler.canRetryTask(task)) ...[
@@ -514,7 +517,7 @@ class _TaskCard extends StatelessWidget {
                 child: LinearProgressIndicator(
                   value: task.progress > 0 ? task.progress : null,
                   minHeight: 3,
-                  backgroundColor: JarvisTheme.border,
+                  backgroundColor: pal.border,
                   valueColor: AlwaysStoppedAnimation<Color>(badgeColor),
                 ),
               ),
@@ -524,7 +527,7 @@ class _TaskCard extends StatelessWidget {
                 if (task.resource != null)
                   Text(
                     'Uses ${task.resource!.name}',
-                    style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 11),
+                    style: TextStyle(color: pal.textSecondary, fontSize: 11),
                   ),
                 const Spacer(),
                 if (task.workflowStartedAtMs != null && task.externalWorkflowTool != null)
@@ -541,9 +544,9 @@ class _TaskCard extends StatelessWidget {
                     child: const Text('Pause', style: TextStyle(fontSize: 12)),
                   ),
                 if (task.status == TaskStatus.paused && !orchestrator.scheduler.canRetryTask(task))
-                  const Text(
+                  Text(
                     'Re-run command',
-                    style: TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                    style: TextStyle(fontSize: 11, color: pal.textSecondary),
                   ),
                 if (orchestrator.scheduler.canRetryTask(task))
                   TextButton(
@@ -556,7 +559,7 @@ class _TaskCard extends StatelessWidget {
                 if (task.status.isActive)
                   TextButton(
                     onPressed: () => orchestrator.scheduler.cancelTask(task.id),
-                    style: TextButton.styleFrom(foregroundColor: JarvisTheme.danger),
+                    style: TextButton.styleFrom(foregroundColor: pal.danger),
                     child: const Text('Cancel', style: TextStyle(fontSize: 12)),
                   ),
               ],

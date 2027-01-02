@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jarvis_x_android/main.dart';
+import 'package:jarvis_x_android/ui/jarvis_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fake_bridge.dart';
@@ -158,5 +159,22 @@ void main() {
     expect(find.text('Improve'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
     expect(find.text('Automations'), findsOneWidget);
+  });
+
+  testWidgets('Switching to Clean Light applies dark textPrimary on light surface via JarvisPalette', (tester) async {
+    final bridge = FakeJarvisBridge();
+    await bridge.putSetting('ui_theme_preset', 'cleanLight');
+    addTearDown(bridge.dispose);
+
+    await tester.pumpWidget(JarvisXApp(bridgeOverride: bridge));
+    await tester.pumpAndSettle();
+
+    final titleEl = tester.element(find.text('JARVIS X'));
+    final pal = JarvisTheme.palette(titleEl);
+    expect(pal.surface, const Color(0xFFFFFFFF));
+    expect(pal.textPrimary, const Color(0xFF141820));
+    expect(Theme.of(titleEl).brightness, Brightness.light);
+    final titleWidget = tester.widget<Text>(find.text('JARVIS X'));
+    expect(titleWidget.style?.color, const Color(0xFF141820));
   });
 }

@@ -62,12 +62,13 @@ class _VoiceOrbState extends State<VoiceOrb> with SingleTickerProviderStateMixin
 
   @override
   Widget build(BuildContext context) {
+    final p = JarvisTheme.palette(context);
     final activeColor = switch (widget.phase) {
-      VoicePhase.listening => JarvisTheme.accent,
-      VoicePhase.thinking => JarvisTheme.thinking,
-      VoicePhase.speaking => JarvisTheme.accent,
-      VoicePhase.error => JarvisTheme.danger,
-      VoicePhase.idle => JarvisTheme.surfaceRaised,
+      VoicePhase.listening => p.accent,
+      VoicePhase.thinking => p.thinking,
+      VoicePhase.speaking => p.accent,
+      VoicePhase.error => p.danger,
+      VoicePhase.idle => p.surfaceRaised,
     };
 
     final iconData = switch (widget.phase) {
@@ -79,8 +80,8 @@ class _VoiceOrbState extends State<VoiceOrb> with SingleTickerProviderStateMixin
     };
 
     final iconColor = widget.phase == VoicePhase.idle
-        ? JarvisTheme.textPrimary
-        : const Color(0xFF081416);
+        ? p.textPrimary
+        : p.onAccent;
 
     return GestureDetector(
       onTap: widget.onTap,
@@ -121,7 +122,7 @@ class _VoiceOrbState extends State<VoiceOrb> with SingleTickerProviderStateMixin
                     shape: BoxShape.circle,
                     color: activeColor,
                     border: widget.phase == VoicePhase.idle
-                        ? Border.all(color: JarvisTheme.border, width: 1.2)
+                        ? Border.all(color: p.border, width: 1.2)
                         : null,
                   ),
                   child: Icon(iconData, color: iconColor, size: 22),

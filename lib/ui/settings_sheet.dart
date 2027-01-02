@@ -104,6 +104,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     return ListenableBuilder(
       listenable: widget.orchestrator,
       builder: (context, _) {
@@ -130,20 +131,20 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       height: 4,
                       margin: const EdgeInsets.only(bottom: 16),
                       decoration: BoxDecoration(
-                        color: JarvisTheme.border,
+                        color: pal.border,
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
                   ),
                   Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Settings & Permissions',
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.w600,
-                            color: JarvisTheme.textPrimary,
+                            color: pal.textPrimary,
                           ),
                         ),
                       ),
@@ -159,33 +160,33 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
-                        color: JarvisTheme.accentSoft,
+                        color: pal.accentSoft,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
                         _statusMsg!,
-                        style: const TextStyle(color: JarvisTheme.accent, fontSize: 13),
+                        style: TextStyle(color: pal.accent, fontSize: 13),
                       ),
                     ),
                   ],
                   const SizedBox(height: 16),
-                  _sectionLabel('Permissions Overview'),
+                  _sectionLabel(context, 'Permissions Overview'),
                   const SizedBox(height: 8),
                   Row(
                     children: [
                       _BucketPill(
                         label: '${o.grantedPermissionCount} Granted',
-                        color: JarvisTheme.accent,
+                        color: pal.accent,
                       ),
                       const SizedBox(width: 8),
                       _BucketPill(
                         label: '${o.missingPermissionCount} Missing',
-                        color: JarvisTheme.textSecondary,
+                        color: pal.textSecondary,
                       ),
                       const SizedBox(width: 8),
                       _BucketPill(
                         label: '${o.restrictedPermissionCount} Restricted',
-                        color: JarvisTheme.warning,
+                        color: pal.warning,
                       ),
                     ],
                   ),
@@ -206,15 +207,15 @@ class _SettingsSheetState extends State<SettingsSheet> {
                         ),
                       )),
                   const SizedBox(height: 16),
-                  _sectionLabel('Connected AI & Creative Apps'),
+                  _sectionLabel(context, 'Connected AI & Creative Apps'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: o.aiApps.isEmpty
-                        ? const Text(
+                        ? Text(
                             'Tap refresh to scan installed AI and creative apps.',
-                            style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                            style: TextStyle(fontSize: 12, color: pal.textSecondary),
                           )
                         : Wrap(
                             spacing: 8,
@@ -232,20 +233,20 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Authorization Policy'),
+                  _sectionLabel(context, 'Authorization Policy'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            const Expanded(
+                            Expanded(
                               child: Text(
                                 'Auto-run routine commands',
-                                style: TextStyle(fontSize: 14, color: JarvisTheme.textPrimary),
+                                style: TextStyle(fontSize: 14, color: pal.textPrimary),
                               ),
                             ),
                             Switch(
@@ -254,14 +255,14 @@ class _SettingsSheetState extends State<SettingsSheet> {
                             ),
                           ],
                         ),
-                        const Text(
+                        Text(
                           'Opens apps, searches, plays media, navigates, and inspects authorized screens without asking twice.',
-                          style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                          style: TextStyle(fontSize: 12, color: pal.textSecondary),
                         ),
                         const SizedBox(height: 12),
-                        const Text(
+                        Text(
                           'WhatsApp sending policy',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: JarvisTheme.textPrimary),
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: pal.textPrimary),
                         ),
                         const SizedBox(height: 8),
                         Wrap(
@@ -280,11 +281,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Workflows & Trusted Contacts'),
+                  _sectionLabel(context, 'Workflows & Trusted Contacts'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -311,11 +312,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Voice & Language'),
+                  _sectionLabel(context, 'Voice & Language'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -343,7 +344,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                               : 'Speech recognition: Unavailable — check Google Speech Services / default voice input',
                           style: TextStyle(
                             fontSize: 12,
-                            color: o.voice.recognizerAvailable ? JarvisTheme.accent : JarvisTheme.danger,
+                            color: o.voice.recognizerAvailable ? pal.accent : pal.danger,
                           ),
                         ),
                         const SizedBox(height: 4),
@@ -353,7 +354,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                               : 'Telugu voice playback: ${o.voice.ttsTeluguStatus.replaceAll('_', ' ').toLowerCase()}',
                           style: TextStyle(
                             fontSize: 12,
-                            color: teluguReady ? JarvisTheme.accent : JarvisTheme.warning,
+                            color: teluguReady ? pal.accent : pal.warning,
                           ),
                         ),
                         const SizedBox(height: 6),
@@ -375,17 +376,17 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('AI Service'),
+                  _sectionLabel(context, 'AI Service'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Row(
                       children: [
                         Icon(
                           o.aiConfig.configured ? Icons.verified_user_outlined : Icons.bolt_outlined,
                           size: 16,
-                          color: o.aiConfig.configured ? JarvisTheme.accent : JarvisTheme.textSecondary,
+                          color: o.aiConfig.configured ? pal.accent : pal.textSecondary,
                         ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -396,7 +397,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                 o.aiConfig.configured
                                     ? 'Connected automatically (${o.aiConfig.model})'
                                     : 'Direct device mode (${o.aiConfig.model})',
-                                style: const TextStyle(fontSize: 13, color: JarvisTheme.textPrimary),
+                                style: TextStyle(fontSize: 13, color: pal.textPrimary),
                               ),
                               const SizedBox(height: 2),
                               Text(
@@ -405,7 +406,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                     : (o.aiConfig.mode == 'device_keystore'
                                         ? 'Using protected device configuration.'
                                         : 'Runs local & external app workflows directly.'),
-                                style: const TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                                style: TextStyle(fontSize: 11, color: pal.textSecondary),
                               ),
                             ],
                           ),
@@ -414,11 +415,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Windows PC Companion'),
+                  _sectionLabel(context, 'Windows PC Companion'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -427,7 +428,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                             Icon(
                               _hasPcToken ? Icons.laptop_windows_rounded : Icons.desktop_access_disabled_rounded,
                               size: 16,
-                              color: _hasPcToken ? JarvisTheme.accent : JarvisTheme.textSecondary,
+                              color: _hasPcToken ? pal.accent : pal.textSecondary,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
@@ -435,7 +436,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                 _hasPcToken
                                     ? 'Pairing token saved (hidden in Keystore)'
                                     : 'Optional — run pc_companion/jarvis_pc_agent.py on Windows',
-                                style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary),
+                                style: TextStyle(fontSize: 12, color: pal.textPrimary),
                               ),
                             ),
                           ],
@@ -476,24 +477,24 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Evolution & Self-Diagnosis'),
+                  _sectionLabel(context, 'Evolution & Self-Diagnosis'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           '${o.evolution.totalRuns} run(s) • ${(o.evolution.overallSuccessRate * 100).toStringAsFixed(0)}% success • ${o.evolution.checkpoints.length} checkpoint(s)',
-                          style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary, fontWeight: FontWeight.w500),
+                          style: TextStyle(fontSize: 12, color: pal.textPrimary, fontWeight: FontWeight.w500),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           o.evolution.proposals.isEmpty
                               ? 'Safe measurable learning only — never modifies signing keys, credentials, or user data.'
                               : '${o.evolution.proposals.length} proposal(s): ${o.evolution.proposals.first.title}',
-                          style: const TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                          style: TextStyle(fontSize: 11, color: pal.textSecondary),
                         ),
                         const SizedBox(height: 10),
                         Wrap(
@@ -527,20 +528,20 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Operator & Learned Preferences'),
+                  _sectionLabel(context, 'Operator & Learned Preferences'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            const Expanded(
+                            Expanded(
                               child: Text(
                                 'Proactive voice reports',
-                                style: TextStyle(fontSize: 13, color: JarvisTheme.textPrimary),
+                                style: TextStyle(fontSize: 13, color: pal.textPrimary),
                               ),
                             ),
                             Switch(
@@ -565,9 +566,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           ),
                         ),
                         const SizedBox(height: 10),
-                        const Text(
+                        Text(
                           'Preferred design tool',
-                          style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                          style: TextStyle(fontSize: 12, color: pal.textSecondary),
                         ),
                         const SizedBox(height: 6),
                         Wrap(
@@ -582,9 +583,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           ],
                         ),
                         const SizedBox(height: 8),
-                        const Text(
+                        Text(
                           'Prompt refiner chain',
-                          style: TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                          style: TextStyle(fontSize: 12, color: pal.textSecondary),
                         ),
                         const SizedBox(height: 6),
                         Wrap(
@@ -633,13 +634,13 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                 Expanded(
                                   child: Text(
                                     '${obs.positive ? '+' : '−'} ${obs.value}',
-                                    style: const TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                                    style: TextStyle(fontSize: 11, color: pal.textSecondary),
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
-                                  icon: const Icon(Icons.close_rounded, size: 14, color: JarvisTheme.textSecondary),
+                                  icon: Icon(Icons.close_rounded, size: 14, color: pal.textSecondary),
                                   onPressed: () => o.promptEngine.deleteObservation(obs.id),
                                   tooltip: 'Delete preference',
                                 ),
@@ -650,11 +651,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Appearance & Theme'),
+                  _sectionLabel(context, 'Appearance & Theme'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Wrap(
                       spacing: 8,
                       runSpacing: 8,
@@ -674,11 +675,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Media Library'),
+                  _sectionLabel(context, 'Media Library'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -687,7 +688,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                             Expanded(
                               child: Text(
                                 '${o.mediaAssets.length} asset(s) ready in workspace',
-                                style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary),
+                                style: TextStyle(fontSize: 12, color: pal.textPrimary),
                               ),
                             ),
                             FilledButton.tonalIcon(
@@ -704,9 +705,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
                         ),
                         const SizedBox(height: 8),
                         if (o.mediaAssets.isEmpty)
-                          const Text(
+                          Text(
                             'Upload real product photos or video clips via Android Storage Access Framework (zero extra permissions).',
-                            style: TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                            style: TextStyle(fontSize: 11, color: pal.textSecondary),
                           )
                         else
                           for (final asset in o.mediaAssets.take(10))
@@ -719,16 +720,18 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                     child: Container(
                                       width: 36,
                                       height: 36,
-                                      color: JarvisTheme.surface,
+                                      color: pal.surface,
                                       child: asset['kind'] != 'video' &&
                                               (asset['path']?.toString().isNotEmpty == true)
                                           ? Image.file(
                                               File(asset['path'].toString()),
                                               fit: BoxFit.cover,
-                                              errorBuilder: (_, _, _) => const Icon(
+                                              cacheWidth: 144,
+                                              cacheHeight: 144,
+                                              errorBuilder: (_, _, _) => Icon(
                                                 Icons.image_outlined,
                                                 size: 16,
-                                                color: JarvisTheme.accent,
+                                                color: pal.accent,
                                               ),
                                             )
                                           : Icon(
@@ -736,7 +739,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                                   ? Icons.videocam_outlined
                                                   : Icons.image_outlined,
                                               size: 16,
-                                              color: JarvisTheme.accent,
+                                              color: pal.accent,
                                             ),
                                     ),
                                   ),
@@ -744,13 +747,13 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                   Expanded(
                                     child: Text(
                                       '${asset['name']} • ${(((asset['size_bytes'] as num?)?.toInt() ?? 0) / 1024).round()} KB • ${asset['source'] == 'user_upload' ? 'upload' : 'store'}',
-                                      style: const TextStyle(fontSize: 11, color: JarvisTheme.textPrimary),
+                                      style: TextStyle(fontSize: 11, color: pal.textPrimary),
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
-                                    icon: const Icon(Icons.delete_outline_rounded, size: 16, color: JarvisTheme.textSecondary),
+                                    icon: Icon(Icons.delete_outline_rounded, size: 16, color: pal.textSecondary),
                                     tooltip: 'Delete media asset',
                                     onPressed: () async {
                                       final name = asset['name']?.toString() ?? '';
@@ -767,11 +770,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Tool Status & Error Diagnostics'),
+                  _sectionLabel(context, 'Tool Status & Error Diagnostics'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -781,21 +784,21 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           children: [
                             _BucketPill(
                               label: o.voice.recognizerAvailable ? 'STT Ready' : 'STT Unavailable',
-                              color: o.voice.recognizerAvailable ? JarvisTheme.accent : JarvisTheme.danger,
+                              color: o.voice.recognizerAvailable ? pal.accent : pal.danger,
                             ),
                             _BucketPill(
                               label: o.vision.active ? 'Vision On' : 'Vision Off',
-                              color: o.vision.active ? JarvisTheme.accent : JarvisTheme.textSecondary,
+                              color: o.vision.active ? pal.accent : pal.textSecondary,
                             ),
                             _BucketPill(
                               label: o.aiConfig.configured ? 'AI Connected' : 'Local Intent Mode',
-                              color: o.aiConfig.configured ? JarvisTheme.accent : JarvisTheme.warning,
+                              color: o.aiConfig.configured ? pal.accent : pal.warning,
                             ),
                             _BucketPill(
                               label: '${o.scheduler.tasks.where((t) => t.status == TaskStatus.failed).length} Failed',
                               color: o.scheduler.tasks.any((t) => t.status == TaskStatus.failed)
-                                  ? JarvisTheme.danger
-                                  : JarvisTheme.accent,
+                                  ? pal.danger
+                                  : pal.accent,
                             ),
                           ],
                         ),
@@ -803,7 +806,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           const SizedBox(height: 8),
                           Text(
                             'Last error: ${o.lastErrorMessage}',
-                            style: const TextStyle(fontSize: 11, color: JarvisTheme.danger),
+                            style: TextStyle(fontSize: 11, color: pal.danger),
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -844,11 +847,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _sectionLabel('Memory Controls'),
+                  _sectionLabel(context, 'Memory Controls'),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: _cardDecoration(),
+                    decoration: _cardDecoration(context),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -888,9 +891,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 if (userMems.isEmpty)
-                                  const Text(
+                                  Text(
                                     'No custom memories saved yet.',
-                                    style: TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                                    style: TextStyle(fontSize: 11, color: pal.textSecondary),
                                   )
                                 else
                                   for (final m in userMems.take(12))
@@ -899,13 +902,13 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                         Expanded(
                                           child: Text(
                                             '${m['key_name']}: ${m['content']}',
-                                            style: const TextStyle(fontSize: 11, color: JarvisTheme.textPrimary),
+                                            style: TextStyle(fontSize: 11, color: pal.textPrimary),
                                             overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
                                         IconButton(
                                           visualDensity: VisualDensity.compact,
-                                          icon: const Icon(Icons.close_rounded, size: 15, color: JarvisTheme.textSecondary),
+                                          icon: Icon(Icons.close_rounded, size: 15, color: pal.textSecondary),
                                           tooltip: 'Delete memory',
                                           onPressed: () async {
                                             final id = m['id']?.toString() ?? '';
@@ -921,7 +924,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                                   const SizedBox(height: 4),
                                   Text(
                                     '$internalCount internal state record(s) (reminders, evolution, collaboration) preserved automatically.',
-                                    style: const TextStyle(fontSize: 10, color: JarvisTheme.textSecondary),
+                                    style: TextStyle(fontSize: 10, color: pal.textSecondary),
                                   ),
                                 ],
                               ],
@@ -951,21 +954,27 @@ class _SettingsSheetState extends State<SettingsSheet> {
         k.startsWith('jarvis_policy');
   }
 
-  Widget _sectionLabel(String label) => Text(
-        label,
-        style: const TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.4,
-          color: JarvisTheme.textSecondary,
-        ),
-      );
+  Widget _sectionLabel(BuildContext context, String label) {
+    final pal = JarvisTheme.palette(context);
+    return Text(
+      label,
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.4,
+        color: pal.textSecondary,
+      ),
+    );
+  }
 
-  BoxDecoration _cardDecoration() => BoxDecoration(
-        color: JarvisTheme.surfaceRaised,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: JarvisTheme.border),
-      );
+  BoxDecoration _cardDecoration(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
+    return BoxDecoration(
+      color: pal.surfaceRaised,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: pal.border),
+    );
+  }
 }
 
 class _BucketPill extends StatelessWidget {
@@ -998,19 +1007,20 @@ class _PermissionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     final bucket = item.effectiveBucket;
     final color = switch (bucket) {
-      'granted' => JarvisTheme.accent,
-      'restricted' => JarvisTheme.warning,
-      _ => JarvisTheme.textSecondary,
+      'granted' => pal.accent,
+      'restricted' => pal.warning,
+      _ => pal.textSecondary,
     };
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: JarvisTheme.surfaceRaised,
+        color: pal.surfaceRaised,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: JarvisTheme.border),
+        border: Border.all(color: pal.border),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1029,8 +1039,8 @@ class _PermissionTile extends StatelessWidget {
               children: [
                 Text(
                   item.title,
-                  style: const TextStyle(
-                    color: JarvisTheme.textPrimary,
+                  style: TextStyle(
+                    color: pal.textPrimary,
                     fontSize: 14,
                     fontWeight: FontWeight.w500,
                   ),
@@ -1038,7 +1048,7 @@ class _PermissionTile extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   item.description,
-                  style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+                  style: TextStyle(color: pal.textSecondary, fontSize: 12),
                 ),
                 if (bucket != 'granted' && item.settingsHint.isNotEmpty) ...[
                   const SizedBox(height: 4),

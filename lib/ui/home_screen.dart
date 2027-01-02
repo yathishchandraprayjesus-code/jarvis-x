@@ -74,6 +74,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     return PopScope(
       canPop: widget.orchestrator.voice.phase != VoicePhase.listening,
       onPopInvokedWithResult: (didPop, _) {
@@ -123,12 +124,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: JarvisTheme.surface,
+                          color: pal.surface,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
                             color: (urgentAlert.severity == 'error'
-                                    ? JarvisTheme.danger
-                                    : JarvisTheme.warning)
+                                    ? pal.danger
+                                    : pal.warning)
                                 .withValues(alpha: 0.45),
                           ),
                         ),
@@ -138,14 +139,14 @@ class _HomeScreenState extends State<HomeScreen> {
                               Icons.info_outline_rounded,
                               size: 15,
                               color: urgentAlert.severity == 'error'
-                                  ? JarvisTheme.danger
-                                  : JarvisTheme.warning,
+                                  ? pal.danger
+                                  : pal.warning,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 '${urgentAlert.title} — ${urgentAlert.suggestedFix}',
-                                style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+                                style: TextStyle(color: pal.textSecondary, fontSize: 12),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -187,8 +188,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             ])
                               ActionChip(
                                 label: Text(prompt, style: const TextStyle(fontSize: 12)),
-                                backgroundColor: JarvisTheme.surface,
-                                side: const BorderSide(color: JarvisTheme.border),
+                                backgroundColor: pal.surface,
+                                side: BorderSide(color: pal.border),
                                 onPressed: () => o.submitUserMessage(prompt),
                               ),
                           ],
@@ -202,8 +203,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         alignment: Alignment.centerLeft,
                         child: Text(
                           o.voice.partialText,
-                          style: const TextStyle(
-                            color: JarvisTheme.accent,
+                          style: TextStyle(
+                            color: pal.accent,
                             fontSize: 13,
                             fontStyle: FontStyle.italic,
                           ),
@@ -259,14 +260,15 @@ class _HeaderBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 8, 8),
       child: Row(
         children: [
-          const Text(
+          Text(
             'JARVIS X',
             style: TextStyle(
-              color: JarvisTheme.textPrimary,
+              color: pal.textPrimary,
               fontSize: 18,
               fontWeight: FontWeight.w600,
               letterSpacing: 0.6,
@@ -288,12 +290,12 @@ class _HeaderBar extends StatelessWidget {
           ),
           IconButton(
             onPressed: onOpenBusiness,
-            icon: const Icon(Icons.storefront_outlined, color: JarvisTheme.textSecondary, size: 21),
+            icon: Icon(Icons.storefront_outlined, color: pal.textSecondary, size: 21),
             tooltip: 'GRACE OF LORD Workspace',
           ),
           IconButton(
             onPressed: onOpenSettings,
-            icon: const Icon(Icons.tune_rounded, color: JarvisTheme.textSecondary, size: 21),
+            icon: Icon(Icons.tune_rounded, color: pal.textSecondary, size: 21),
             tooltip: 'Settings & Permissions',
           ),
         ],
@@ -317,16 +319,17 @@ class _StatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fg = active ? JarvisTheme.accent : JarvisTheme.textSecondary;
+    final pal = JarvisTheme.palette(context);
+    final fg = active ? pal.accent : pal.textSecondary;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: active ? JarvisTheme.accentSoft : JarvisTheme.surface,
+          color: active ? pal.accentSoft : pal.surface,
           borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: active ? JarvisTheme.accent.withValues(alpha: 0.4) : JarvisTheme.border),
+          border: Border.all(color: active ? pal.accent.withValues(alpha: 0.4) : pal.border),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -357,23 +360,24 @@ class _LiveTaskStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     return GestureDetector(
       onTap: onTap,
       child: Container(
         margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: JarvisTheme.surface,
+          color: pal.surface,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: JarvisTheme.border),
+          border: Border.all(color: pal.border),
         ),
         child: Row(
           children: [
             if (task.status.isWorking)
-              const SizedBox(
+              SizedBox(
                 width: 14,
                 height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2, color: JarvisTheme.accent),
+                child: CircularProgressIndicator(strokeWidth: 2, color: pal.accent),
               )
             else
               Icon(
@@ -381,7 +385,7 @@ class _LiveTaskStrip extends StatelessWidget {
                     ? Icons.pause_circle_outline_rounded
                     : Icons.hourglass_bottom_rounded,
                 size: 16,
-                color: JarvisTheme.warning,
+                color: pal.warning,
               ),
             const SizedBox(width: 10),
             Expanded(
@@ -389,11 +393,11 @@ class _LiveTaskStrip extends StatelessWidget {
                 totalActive > 1
                     ? '${task.title} (+${totalActive - 1} more)'
                     : task.title,
-                style: const TextStyle(color: JarvisTheme.textPrimary, fontSize: 13),
+                style: TextStyle(color: pal.textPrimary, fontSize: 13),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            const Icon(Icons.chevron_right_rounded, color: JarvisTheme.textSecondary, size: 18),
+            Icon(Icons.chevron_right_rounded, color: pal.textSecondary, size: 18),
           ],
         ),
       ),
@@ -412,6 +416,7 @@ class _MessageBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     final isUser = message.role == 'user';
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -425,9 +430,9 @@ class _MessageBubble extends StatelessWidget {
             : const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
         decoration: isUser
             ? BoxDecoration(
-                color: JarvisTheme.userBubble,
+                color: pal.userBubble,
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: JarvisTheme.border),
+                border: Border.all(color: pal.border),
               )
             : null,
         child: Column(
@@ -438,14 +443,14 @@ class _MessageBubble extends StatelessWidget {
                 margin: const EdgeInsets.only(bottom: 6),
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: JarvisTheme.surface,
+                  color: pal.surface,
                   borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: JarvisTheme.border),
+                  border: Border.all(color: pal.border),
                 ),
                 child: Text(
                   message.statusBadge!,
-                  style: const TextStyle(
-                    color: JarvisTheme.accent,
+                  style: TextStyle(
+                    color: pal.accent,
                     fontSize: 11,
                     fontWeight: FontWeight.w500,
                   ),
@@ -454,8 +459,8 @@ class _MessageBubble extends StatelessWidget {
             ],
             SelectableText(
               message.content,
-              style: const TextStyle(
-                color: JarvisTheme.textPrimary,
+              style: TextStyle(
+                color: pal.textPrimary,
                 fontSize: 15,
                 height: 1.45,
               ),
@@ -465,12 +470,12 @@ class _MessageBubble extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: JarvisTheme.surfaceRaised,
+                  color: pal.surfaceRaised,
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
                     color: (message.approvalDecision != null
-                            ? JarvisTheme.border
-                            : JarvisTheme.warning)
+                            ? pal.border
+                            : pal.warning)
                         .withValues(alpha: 0.65),
                   ),
                 ),
@@ -479,8 +484,8 @@ class _MessageBubble extends StatelessWidget {
                   children: [
                     Text(
                       message.approval!.title,
-                      style: const TextStyle(
-                        color: JarvisTheme.textPrimary,
+                      style: TextStyle(
+                        color: pal.textPrimary,
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                       ),
@@ -488,7 +493,7 @@ class _MessageBubble extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       message.approval!.description,
-                      style: const TextStyle(color: JarvisTheme.textSecondary, fontSize: 12),
+                      style: TextStyle(color: pal.textSecondary, fontSize: 12),
                     ),
                     const SizedBox(height: 10),
                     if (message.approvalDecision != null)
@@ -500,8 +505,8 @@ class _MessageBubble extends StatelessWidget {
                           fontSize: 12,
                           fontWeight: FontWeight.w500,
                           color: message.approvalDecision == 'approved'
-                              ? JarvisTheme.accent
-                              : JarvisTheme.textSecondary,
+                              ? pal.accent
+                              : pal.textSecondary,
                         ),
                       )
                     else
@@ -564,11 +569,12 @@ class _InputBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 8, 12),
-      decoration: const BoxDecoration(
-        color: JarvisTheme.bg,
-        border: Border(top: BorderSide(color: JarvisTheme.border, width: 0.7)),
+      decoration: BoxDecoration(
+        color: pal.bg,
+        border: Border(top: BorderSide(color: pal.border, width: 0.7)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -578,7 +584,7 @@ class _InputBar extends StatelessWidget {
             icon: Icon(
               voiceCallMode ? Icons.call_end_rounded : Icons.call_outlined,
               size: 20,
-              color: voiceCallMode ? JarvisTheme.danger : JarvisTheme.textSecondary,
+              color: voiceCallMode ? pal.danger : pal.textSecondary,
             ),
             tooltip: voiceCallMode ? 'End voice call' : 'Continuous voice call',
           ),
@@ -589,7 +595,7 @@ class _InputBar extends StatelessWidget {
               maxLines: 4,
               textInputAction: TextInputAction.send,
               onSubmitted: (_) => onSend(),
-              style: const TextStyle(color: JarvisTheme.textPrimary, fontSize: 15),
+              style: TextStyle(color: pal.textPrimary, fontSize: 15),
               decoration: InputDecoration(
                 hintText: voiceCallMode
                     ? 'Voice call active — say "stop" to end'
@@ -599,7 +605,7 @@ class _InputBar extends StatelessWidget {
                 suffixIcon: IconButton(
                   onPressed: busy ? null : onSend,
                   icon: const Icon(Icons.arrow_upward_rounded, size: 20),
-                  color: JarvisTheme.accent,
+                  color: pal.accent,
                   tooltip: 'Send',
                 ),
               ),

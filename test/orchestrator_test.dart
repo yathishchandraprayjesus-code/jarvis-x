@@ -1705,5 +1705,29 @@ void main() {
       expect(onlineOrch.lastErrorMessage, contains('NETWORK_ERROR'));
       expect(onlineOrch.messages.last.content, contains('ran locally'));
     });
+
+    test('Regression: "Open Instagram and WhatsApp", "whatsapp messages", and "Send Mom a message saying ..."', () async {
+      await orchestrator.submitUserMessage('Open Instagram and WhatsApp');
+      expect(bridge.calls.any((c) => c == 'openApp:Instagram'), isTrue);
+      expect(bridge.calls.any((c) => c == 'openApp:WhatsApp'), isTrue);
+      expect(orchestrator.messages.last.statusBadge, contains('2 steps'));
+
+      bridge.calls.clear();
+      await orchestrator.submitUserMessage('whatsapp messages');
+      expect(bridge.calls.any((c) => c == 'openApp:whatsapp messages'), isTrue);
+      expect(bridge.calls.any((c) => c.startsWith('resolveContacts:')), isFalse);
+
+      bridge.contactsResult = {
+        'ok': true,
+        'ambiguous': false,
+        'count': 1,
+        'matches': [
+          {'name': 'Mom', 'phone': '+919999900001', 'score': 100, 'match_reason': 'family_alias'},
+        ],
+      };
+      await orchestrator.setMessagingPolicy(MessagingPolicy.alwaysAsk);
+      await orchestrator.submitUserMessage('Send Mom a message saying happy birthday');
+      expect(orchestrator.messages.last.approval?.description, contains('happy birthday'));
+    });
   });
 }

@@ -183,14 +183,33 @@ class IntentEngine {
         .toList();
 
     if (parts.length >= 2 && parts.length <= 4) {
-      final parsedParts = parts
-          .map((p) => parse(p, hasPausedOrIncomplete: hasPausedOrIncomplete))
-          .toList();
+      final leadOpen = RegExp(r'^(?:hey\s+jarvis[, ]+)?(?:please\s+)?(?:open|launch|start)\s+', caseSensitive: false).hasMatch(parts.first);
+      final parsedParts = <ParsedIntent>[];
+      for (var i = 0; i < parts.length; i++) {
+        var p = parse(parts[i], hasPausedOrIncomplete: hasPausedOrIncomplete);
+        // Distribute "open" verb safely for "Open Instagram and WhatsApp" only if clause matches a known app/tool.
+        if (i > 0 && !p.isActionable && leadOpen && _isKnownBareApp(parts[i])) {
+          p = parse('open ${parts[i]}', hasPausedOrIncomplete: hasPausedOrIncomplete);
+        }
+        parsedParts.add(p);
+      }
       if (parsedParts.every((p) => p.isActionable)) {
         return parsedParts;
       }
     }
     return [single];
+  }
+
+  static bool _isKnownBareApp(String raw) {
+    final clean = raw.toLowerCase().replaceAll(RegExp(r'[.!?]+$'), '').trim();
+    const knownApps = {
+      'whatsapp', 'instagram', 'insta', 'ig', 'canva', 'capcut', 'adobe express',
+      'google flow', 'muse', 'youtube', 'chrome', 'browser', 'facebook', 'fb',
+      'tiktok', 'pinterest', 'twitter', 'x', 'linkedin', 'telegram', 'gmail',
+      'maps', 'camera', 'gallery', 'settings', 'dialer', 'phone', 'contacts',
+      'messages', 'samsung messages', 'spotify', 'chatgpt', 'gemini', 'claude',
+    };
+    return knownApps.contains(clean);
   }
 
   static ParsedIntent? _tryResolvePending(String raw, PendingInteraction pending) {
@@ -540,6 +559,18 @@ class IntentEngine {
         'channel': channel,
       });
     }
+    final sendNameMsgMatch = RegExp(
+      r'^send\s+([a-zA-Z\u0C00-\u0C7F]+)\s+(?:a\s+)?(?:(whatsapp|sms|text)\s+)?(?:message|msg|text)(?:\s+(?:saying|that|:)\s*|\s+)(.+)$',
+      caseSensitive: false,
+    ).firstMatch(norm);
+    if (sendNameMsgMatch != null) {
+      final chanHint = (sendNameMsgMatch.group(2) ?? '').toLowerCase();
+      return hit(IntentKind.messageContact, {
+        'contact_name': sendNameMsgMatch.group(1)!.trim(),
+        'message': sendNameMsgMatch.group(3)!.trim(),
+        'channel': chanHint == 'sms' ? 'sms' : 'whatsapp',
+      });
+    }
     final quickMsgMatch = RegExp(
       r'^(tell|message|msg|text|whatsapp|sms)\s+([a-zA-Z\u0C00-\u0C7F]+)(?:\s+(?:that|saying|:)?\s*(.+))?$',
       caseSensitive: false,
@@ -548,8 +579,11 @@ class IntentEngine {
       final verb = quickMsgMatch.group(1)!.toLowerCase();
       final target = quickMsgMatch.group(2)!.trim();
       final body = (quickMsgMatch.group(3) ?? '').trim();
-      // Guard against "whatsapp open" / "text editor" misrouting.
-      if (target.toLowerCase() != 'open' && target.toLowerCase() != 'app' && target.toLowerCase() != 'me') {
+      const nonContactTargets = {
+        'open', 'app', 'me', 'message', 'messages', 'chat', 'chats',
+        'business', 'web', 'settings', 'status', 'inbox', 'dm', 'dms',
+      };
+      if (!nonContactTargets.contains(target.toLowerCase())) {
         // Family alias or explicit body -> message; bare single name like "message Rahul" -> clarify body after lookup.
         if (_familyAliasRe.hasMatch(target) || body.isNotEmpty || verb != 'tell') {
           final isSms = verb == 'sms' || body.toLowerCase().startsWith('via sms');
@@ -559,6 +593,9 @@ class IntentEngine {
             'channel': isSms ? 'sms' : 'whatsapp',
           });
         }
+      } else if ((verb == 'whatsapp' || verb == 'sms') &&
+          const {'message', 'messages', 'chat', 'chats', 'business', 'web', 'inbox'}.contains(target.toLowerCase())) {
+        return hit(IntentKind.openApp, {'app_name': '$verb $target'});
       }
     }
 

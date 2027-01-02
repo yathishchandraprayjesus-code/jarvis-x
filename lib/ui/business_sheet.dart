@@ -52,6 +52,7 @@ class _BusinessSheetState extends State<BusinessSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final pal = JarvisTheme.palette(context);
     return ListenableBuilder(
       listenable: widget.orchestrator,
       builder: (context, _) {
@@ -82,24 +83,24 @@ class _BusinessSheetState extends State<BusinessSheet> {
                       height: 4,
                       margin: const EdgeInsets.only(bottom: 16),
                       decoration: BoxDecoration(
-                        color: JarvisTheme.border,
+                        color: pal.border,
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
                   ),
-                  const Text(
+                  Text(
                     'GRACE OF LORD',
                     style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w600,
                       letterSpacing: 0.4,
-                      color: JarvisTheme.textPrimary,
+                      color: pal.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     'Active project: ${o.activeProject.name} • USA & UK (Zero Budget)',
-                    style: const TextStyle(fontSize: 12, color: JarvisTheme.textSecondary),
+                    style: TextStyle(fontSize: 12, color: pal.textSecondary),
                   ),
                   const SizedBox(height: 12),
                   Wrap(
@@ -159,19 +160,21 @@ class _BusinessSheetState extends State<BusinessSheet> {
                             child: Container(
                               width: 60,
                               height: 60,
-                              color: JarvisTheme.surfaceRaised,
+                              color: pal.surfaceRaised,
                               child: !isVideo && path.isNotEmpty
                                   ? Image.file(
                                       File(path),
                                       fit: BoxFit.cover,
-                                      errorBuilder: (_, _, _) => const Icon(
+                                      cacheWidth: 180,
+                                      cacheHeight: 180,
+                                      errorBuilder: (_, _, _) => Icon(
                                         Icons.image_outlined,
-                                        color: JarvisTheme.accent,
+                                        color: pal.accent,
                                       ),
                                     )
                                   : Icon(
                                       isVideo ? Icons.videocam_outlined : Icons.image_outlined,
-                                      color: JarvisTheme.accent,
+                                      color: pal.accent,
                                     ),
                             ),
                           );
@@ -231,47 +234,47 @@ class _BusinessSheetState extends State<BusinessSheet> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: JarvisTheme.surfaceRaised,
+                        color: pal.surfaceRaised,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: JarvisTheme.border),
+                        border: Border.all(color: pal.border),
                       ),
                       child: Text(
                         _statusMsg!,
-                        style: const TextStyle(fontSize: 12, color: JarvisTheme.textPrimary),
+                        style: TextStyle(fontSize: 12, color: pal.textPrimary),
                       ),
                     ),
                   ],
                   if (audit != null) ...[
                     const SizedBox(height: 14),
-                    const Text(
+                    Text(
                       'Zero-Order / Conversion Diagnosis',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: JarvisTheme.accent),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: pal.accent),
                     ),
                     const SizedBox(height: 6),
                     for (final finding in bw.diagnoseZeroOrders(audit))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 4),
-                        child: Text('• $finding', style: const TextStyle(fontSize: 12, color: JarvisTheme.textSecondary)),
+                        child: Text('• $finding', style: TextStyle(fontSize: 12, color: pal.textSecondary)),
                       ),
                   ],
                   if (issues.isNotEmpty) ...[
                     const SizedBox(height: 14),
-                    const Text(
+                    Text(
                       'Presentation Issues',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: JarvisTheme.warning),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: pal.warning),
                     ),
                     const SizedBox(height: 6),
                     for (final issue in issues)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 4),
-                        child: Text('• $issue', style: const TextStyle(fontSize: 12, color: JarvisTheme.textSecondary)),
+                        child: Text('• $issue', style: TextStyle(fontSize: 12, color: pal.textSecondary)),
                       ),
                   ],
                   if (products.isNotEmpty) ...[
                     const SizedBox(height: 14),
-                    const Text(
+                    Text(
                       'Sampled Real Products',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: JarvisTheme.textSecondary),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: pal.textSecondary),
                     ),
                     const SizedBox(height: 6),
                     for (final p in products)
@@ -279,21 +282,21 @@ class _BusinessSheetState extends State<BusinessSheet> {
                         margin: const EdgeInsets.only(bottom: 8),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: JarvisTheme.surfaceRaised,
+                          color: pal.surfaceRaised,
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: JarvisTheme.border),
+                          border: Border.all(color: pal.border),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               p['title']?.toString() ?? 'Product',
-                              style: const TextStyle(color: JarvisTheme.textPrimary, fontSize: 14, fontWeight: FontWeight.w500),
+                              style: TextStyle(color: pal.textPrimary, fontSize: 14, fontWeight: FontWeight.w500),
                             ),
                             const SizedBox(height: 2),
                             Text(
                               '${p['price'] ?? 'no price'} ${p['currency'] ?? ''}'.trim(),
-                              style: const TextStyle(color: JarvisTheme.accent, fontSize: 12),
+                              style: TextStyle(color: pal.accent, fontSize: 12),
                             ),
                           ],
                         ),
@@ -301,30 +304,30 @@ class _BusinessSheetState extends State<BusinessSheet> {
                   ],
                   if (widget.orchestrator.delegation.workflows.any((w) => w.contentPack.isNotEmpty)) ...[
                     const SizedBox(height: 14),
-                    const Text(
+                    Text(
                       'Latest Social Content Pack (Draft)',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: JarvisTheme.accent),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: pal.accent),
                     ),
                     const SizedBox(height: 6),
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: JarvisTheme.surfaceRaised,
+                        color: pal.surfaceRaised,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: JarvisTheme.border),
+                        border: Border.all(color: pal.border),
                       ),
                       child: SelectableText(
                         widget.orchestrator.delegation.workflows
                             .firstWhere((w) => w.contentPack.isNotEmpty)
                             .contentPack,
-                        style: const TextStyle(fontSize: 11, color: JarvisTheme.textPrimary, height: 1.4),
+                        style: TextStyle(fontSize: 11, color: pal.textPrimary, height: 1.4),
                       ),
                     ),
                   ],
                   const SizedBox(height: 12),
-                  const Text(
+                  Text(
                     'Analytics note: public storefront inspection only. Live orders, traffic, and revenue require authenticated Fourthwall access.',
-                    style: TextStyle(fontSize: 11, color: JarvisTheme.textSecondary),
+                    style: TextStyle(fontSize: 11, color: pal.textSecondary),
                   ),
                 ],
               ),

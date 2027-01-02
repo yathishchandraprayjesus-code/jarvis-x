@@ -39,6 +39,15 @@ if (developerProperties.containsKey("GEMINI_API_KEY") ||
 val escapedBackendUrl = aiBackendUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 val escapedBackendToken = aiBackendToken.replace("\\", "\\\\").replace("\"", "\\\"")
 
+val testAppIdSuffix = (project.findProperty("testAppIdSuffix") as String?).orEmpty().trim()
+val isIsolatedTestBuild = testAppIdSuffix.isNotEmpty()
+if (!hasReleaseKeystore) {
+    logger.warn(
+        "WARNING: android/key.properties not found — release build will use debug signing. " +
+            "Do NOT install over com.jarvisx.jarvis_x_android; pass -PtestAppIdSuffix=.test for an isolated test APK."
+    )
+}
+
 android {
     namespace = "com.jarvisx.jarvis_x_android"
     compileSdk = 36
@@ -54,11 +63,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.jarvisx.jarvis_x_android"
+        applicationId = "com.jarvisx.jarvis_x_android$testAppIdSuffix"
         minSdk = 24
         targetSdk = 36
         versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionName = if (isIsolatedTestBuild) "${flutter.versionName}-test" else flutter.versionName
+        manifestPlaceholders["appLabel"] = if (isIsolatedTestBuild) "JARVIS X (Test)" else "JARVIS X"
         buildConfigField("String", "AI_BACKEND_URL", "\"$escapedBackendUrl\"")
         buildConfigField("String", "AI_BACKEND_TOKEN", "\"$escapedBackendToken\"")
     }
